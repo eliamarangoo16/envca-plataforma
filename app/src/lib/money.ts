@@ -12,6 +12,21 @@ export function calcularMonto(pesoKg: number, precioPorKg: number): number {
   return redondear2(pesoKg * precioPorKg);
 }
 
+/** Subtotal de una línea de extras (cantidad × precio por pieza), a 2 decimales. Sin precio vale 0. */
+export function subtotal(cantidad: number | null | undefined, precio: number | null | undefined): number {
+  // El precio se guarda en la base con 2 decimales (numeric(10,2)): se redondea antes de multiplicar, igual que en SQL.
+  return redondear2(Number(cantidad ?? 0) * redondear2(Number(precio ?? 0)));
+}
+
+/** Total de la guía = flete (pendiente = 0) + documentos + medicinas, a 2 decimales. Debe coincidir con private.total_guia. */
+export function totalGuia(
+  flete: number | null | undefined,
+  documentosCantidad: number | null | undefined, documentosPrecio: number | null | undefined,
+  medicinasCantidad: number | null | undefined, medicinasPrecio: number | null | undefined,
+): number {
+  return redondear2(Number(flete ?? 0) + subtotal(documentosCantidad, documentosPrecio) + subtotal(medicinasCantidad, medicinasPrecio));
+}
+
 const fmt = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export function fmtMXN(n: number | null | undefined): string {
   return fmt.format(redondear2(Number(n ?? 0)));

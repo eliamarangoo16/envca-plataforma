@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcularMonto, fmtMXN, parseNumero, redondear2 } from '../src/lib/money';
+import { calcularMonto, fmtMXN, parseNumero, redondear2, subtotal, totalGuia } from '../src/lib/money';
 import { aCSV } from '../src/lib/csv';
 import { clasificarError, mensajeError } from '../src/lib/errors';
 import { diaSemana, fechaMX, proximoEnvio, sumarDias, timestampMX } from '../src/lib/time';
@@ -12,6 +12,15 @@ describe('dinero', () => {
     expect(calcularMonto(2.35, 240)).toBe(564);
     expect(calcularMonto(0.333, 240)).toBe(79.92);
     expect(calcularMonto(1.234, 240.5)).toBe(296.78);
+  });
+  it('subtotal y total de la guía (flete + documentos + medicinas)', () => {
+    expect(subtotal(3, 50)).toBe(150);
+    expect(subtotal(0, null)).toBe(0);
+    expect(subtotal(3, 10.005)).toBe(30.03);   // la base guarda 10.01 por pieza
+    expect(totalGuia(564, 3, 50, 2, 25.5)).toBe(765);
+    expect(totalGuia(null, 3, 50, 0, null)).toBe(150);   // flete pendiente: solo extras
+    expect(totalGuia(null, 0, null, 0, null)).toBe(0);
+    expect(totalGuia(100.1, 0, null, 1, 0.2)).toBe(100.3);
   });
   it('formatea MXN con 2 decimales', () => { expect(fmtMXN(1234.5)).toMatch(/1,234\.50/); });
   it('parsea coma o punto decimal', () => {

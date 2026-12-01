@@ -48,12 +48,17 @@ const CAMPOS: Record<string, string> = {
   creada_por: 'Creada por',
   fecha_recepcion: 'Fecha de recepción',
   fecha_envio: 'Fecha de envío',
+  flete: 'Flete',
+  documentos_cantidad: 'Documentos (cantidad)',
+  documentos_precio: 'Documentos (precio por pieza)',
+  medicinas_cantidad: 'Medicinas (cantidad)',
+  medicinas_precio: 'Medicinas (precio por pieza)',
 };
 
 function valorLegible(campo: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—';
   if (typeof v === 'boolean') return v ? 'Sí' : 'No';
-  if (campo === 'pago' || campo === 'valor_declarado_mxn') return fmtMXN(Number(v));
+  if (campo === 'pago' || campo === 'valor_declarado_mxn' || campo === 'flete' || campo === 'documentos_precio' || campo === 'medicinas_precio') return fmtMXN(Number(v));
   return String(v);
 }
 

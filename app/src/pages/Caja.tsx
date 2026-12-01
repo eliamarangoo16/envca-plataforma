@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { q, traerTodo } from '../lib/api';
@@ -8,10 +8,10 @@ import { useAuth } from '../lib/auth';
 import { nuevoId } from '../lib/ids';
 import { borrarBorrador, cargarBorrador, guardarBorrador } from '../lib/borrador';
 import { esConflictoId } from '../lib/errors';
-import { calcularMonto, fmtMXN, fmtNum3, num2, parseNumero, redondear2 } from '../lib/money';
+import { calcularMonto, fmtMXN, fmtNum3, num2, parseNumero, redondear2, subtotal, totalGuia } from '../lib/money';
 import { fechaHoraLocal, fechaHoraMX, fechaLarga, fechaMX, proximoEnvio, timestampMX } from '../lib/time';
 import { ESTADOS_PAGO, METODOS_PAGO, type ConfigGuia, type Guia, type Tarifa } from '../lib/types';
-import { Aviso, Campo, Cargando, Confirmar, ErrorCaja, Pagina, Vacio } from '../components/ui';
+import { Aviso, AutoTexto, Campo, Cargando, Confirmar, ErrorCaja, Pagina, Vacio } from '../components/ui';
 import { GuiaHoja } from '../components/GuiaHoja';
 import { Icon } from '../components/Icon';
 
@@ -23,13 +23,22 @@ interface Form {
   contenido: string; bultos: string; peso: string; perecedero: boolean; valor: string;
   montoManual: string; metodo: string; estadoPago: string; fechaEnvio: string;
   recibe: string; punto: string; notas: string;
+  docCant: string; docPrecio: string; medCant: string; medPrecio: string;
 }
 
 const VACIO: Form = {
   tarifaId: '', destino: '', remitente: '', remitente_telefono: '', remitente_id: '', remitente_municipio: '', remitente_direccion: '',
   destinatario: '', destinatario_telefonos: '', direccion_eeuu: '', ciudad: '', estado: '', zip: '', contenido: '', bultos: '1', peso: '',
   perecedero: false, valor: '', montoManual: '', metodo: 'Efectivo', estadoPago: 'Pagado', fechaEnvio: '', recibe: '', punto: '', notas: '',
+  docCant: '', docPrecio: '', medCant: '', medPrecio: '',
 };
+
+/** Cantidad de piezas: vacío = 0; si no es un entero ≥ 0 devuelve null. */
+function parseCantidad(s: string): number | null {
+  if (s.trim() === '') return 0;
+  const n = parseNumero(s);
+  return n !== null && Number.isInteger(n) && n >= 0 ? n : null;
+}
 
 export function NuevaGuia() {
   const { perfil, userId } = useAuth();
@@ -58,10 +67,22 @@ export function NuevaGuia() {
   const lista = (tarifas.data ?? []).filter((t) => t.activa !== false);
   const tarifa = lista.find((t) => t.id === f.tarifaId) ?? null;
   const precio = tarifa?.precio_por_kg ?? null;
-  const peso = parseNumero(f.peso);
+  const pesoEscrito = f.peso.trim() !== '';
+  const peso = parseNumero(f.peso);                       // null si está vacío o no es válido
+  const pesoValido = peso !== null && peso > 0;
   const manual = !tarifa || precio === null;
   const montoManual = parseNumero(f.montoManual);
-  const monto = manual ? (montoManual !== null ? redondear2(montoManual) : null) : peso !== null && peso > 0 ? calcularMonto(peso, precio!) : null;
+  // Flete: con tarifa de precio fijo = peso × precio (sin peso queda pendiente); si no, el monto manual.
+  const flete = manual ? (montoManual !== null ? redondear2(montoManual) : null) : pesoValido ? calcularMonto(peso!, precio!) : null;
+  const fletePendiente = !manual && !pesoEscrito;
+  const dc = parseCantidad(f.docCant);
+  const mc = parseCantidad(f.medCant);
+  const dp = f.docPrecio.trim() === '' ? null : parseNumero(f.docPrecio);
+  const mp = f.medPrecio.trim() === '' ? null : parseNumero(f.medPrecio);
+  const subDoc = subtotal(dc ?? 0, dp);
+  const subMed = subtotal(mc ?? 0, mp);
+  const extras = redondear2(subDoc + subMed);
+  const monto = totalGuia(flete, dc ?? 0, dp, mc ?? 0, mp);   // total a cobrar
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
   const inp = (k: keyof Form, props: Record<string, unknown> = {}) => ({ value: f[k] as string, onChange: (e: { target: { value: string } }) => set(k, e.target.value as never), ...props });
@@ -80,8 +101,12 @@ export function NuevaGuia() {
     if (!f.contenido.trim()) return setError('Describe el contenido del paquete.');
     const bultos = parseNumero(f.bultos);
     if (bultos === null || bultos < 1 || !Number.isInteger(bultos)) return setError('Los bultos deben ser un número entero de 1 en adelante.');
-    if (peso === null || peso <= 0) return setError('Escribe el peso en kilogramos (mayor a 0).');
-    if (monto === null || monto < 0) return setError(manual ? 'Captura el monto a cobrar.' : 'No se pudo calcular el monto.');
+    if (pesoEscrito && !pesoValido) return setError('El peso debe ser un número mayor a 0 (o déjalo vacío para capturarlo después).');
+    if (manual && (flete === null || flete < 0)) return setError('Captura el monto a cobrar.');
+    if (dc === null) return setError('La cantidad de documentos debe ser un número entero de 0 en adelante.');
+    if (mc === null) return setError('La cantidad de medicinas debe ser un número entero de 0 en adelante.');
+    if (dc > 0 && (dp === null || dp < 0)) return setError('Escribe el precio por pieza de los documentos (0 o más).');
+    if (mc > 0 && (mp === null || mp < 0)) return setError('Escribe el precio por pieza de las medicinas (0 o más).');
     const valor = f.valor.trim() === '' ? null : parseNumero(f.valor);
     if (f.valor.trim() !== '' && (valor === null || valor < 0)) return setError('El valor declarado no es válido.');
 
@@ -92,12 +117,15 @@ export function NuevaGuia() {
       remitente_municipio: f.remitente_municipio.trim() || null, remitente_direccion: f.remitente_direccion.trim() || null,
       destinatario: f.destinatario.trim(), destinatario_telefonos: f.destinatario_telefonos.trim() || null,
       direccion_eeuu: f.direccion_eeuu.trim(), ciudad: f.ciudad.trim() || null, estado: f.estado.trim() || null, zip: f.zip.trim() || null,
-      contenido: f.contenido.trim(), bultos, peso_kg: peso, valor_declarado_mxn: valor, perecedero: f.perecedero,
+      contenido: f.contenido.trim(), bultos, peso_kg: pesoValido ? peso : null, valor_declarado_mxn: valor, perecedero: f.perecedero,
       pago: monto, moneda: 'MXN', estado_pago: f.estadoPago, metodo_pago: f.metodo,
       recibe: f.recibe.trim() || null, punto_recepcion: f.punto.trim() || null, notas: f.notas.trim() || null,
       tarifa_id: tarifa?.id ?? null,
-      // `folio` y `tarifa_por_kg` no se envían: los fija la base de datos. Con tarifa de precio fijo la base
-      // también calcula `pago`; `pago` solo cuenta cuando la tarifa está «por definir» o no hay tarifa.
+      flete,
+      documentos_cantidad: dc, documentos_precio: dc > 0 ? redondear2(dp!) : null,
+      medicinas_cantidad: mc, medicinas_precio: mc > 0 ? redondear2(mp!) : null,
+      // `folio` y `tarifa_por_kg` no se envían: los fija la base de datos. La base también recalcula `flete`
+      // (peso × tarifa) y `pago` (= total: flete + documentos + medicinas); `flete` solo cuenta con tarifa «por definir» o sin tarifa.
     };
     setGuardando(true);
     setIntentado(true);   // desde aquí la guía pudo llegar al servidor aunque la respuesta se pierda
@@ -123,7 +151,7 @@ export function NuevaGuia() {
     if (g) {
       const pagoDb = g.pago === null ? null : Number(g.pago);
       const tarifaDb = g.tarifa_por_kg === null || g.tarifa_por_kg === undefined ? null : Number(g.tarifa_por_kg);
-      const difPago = pagoDb !== null && monto !== null && Math.abs(pagoDb - monto) > 0.005;
+      const difPago = pagoDb !== null && Math.abs(pagoDb - monto) > 0.005;
       const difTarifa = tarifa !== null && precio !== null && tarifaDb !== null && Math.abs(tarifaDb - precio) > 0.005;
       if (difPago || difTarifa) diferencia = `El sistema fijó el cobro en ${fmtMXN(pagoDb)}${tarifaDb !== null ? ` (${fmtMXN(tarifaDb)} por kg)` : ''}; en pantalla se había calculado ${fmtMXN(monto)}. Vale el monto del sistema, que es el que se imprime.`;
     }
@@ -152,53 +180,74 @@ export function NuevaGuia() {
 
       <div className="tarjeta col">
         <h2>Remitente</h2>
-        <Campo etiqueta="Nombre completo"><input type="text" {...inp('remitente', { autoComplete: 'off' })} /></Campo>
+        <Campo etiqueta="Nombre completo"><AutoTexto {...inp('remitente', { autoComplete: 'off' })} /></Campo>
         <div className="grid2">
           <Campo etiqueta="Teléfono"><input type="tel" inputMode="tel" {...inp('remitente_telefono')} /></Campo>
-          <Campo etiqueta="Identificación (opcional)"><input type="text" {...inp('remitente_id')} /></Campo>
+          <Campo etiqueta="Identificación (opcional)"><AutoTexto {...inp('remitente_id')} /></Campo>
         </div>
         <div className="grid2">
-          <Campo etiqueta="Municipio"><input type="text" {...inp('remitente_municipio')} /></Campo>
-          <Campo etiqueta="Dirección"><input type="text" {...inp('remitente_direccion')} /></Campo>
+          <Campo etiqueta="Municipio"><AutoTexto {...inp('remitente_municipio')} /></Campo>
+          <Campo etiqueta="Dirección"><AutoTexto {...inp('remitente_direccion')} /></Campo>
         </div>
       </div>
 
       <div className="tarjeta col">
         <h2>Destinatario en EE. UU.</h2>
-        <Campo etiqueta="Nombre completo"><input type="text" {...inp('destinatario')} /></Campo>
-        <Campo etiqueta="Teléfono(s)"><input type="text" inputMode="tel" {...inp('destinatario_telefonos')} /></Campo>
-        <Campo etiqueta="Dirección (calle y número)"><input type="text" {...inp('direccion_eeuu')} /></Campo>
+        <Campo etiqueta="Nombre completo"><AutoTexto {...inp('destinatario')} /></Campo>
+        <Campo etiqueta="Teléfono(s)"><AutoTexto inputMode="tel" {...inp('destinatario_telefonos')} /></Campo>
+        <Campo etiqueta="Dirección (calle y número)"><AutoTexto {...inp('direccion_eeuu')} /></Campo>
         <div className="grid2">
-          <Campo etiqueta="Ciudad"><input type="text" {...inp('ciudad')} /></Campo>
-          <Campo etiqueta="Estado"><input type="text" {...inp('estado')} /></Campo>
+          <Campo etiqueta="Ciudad"><AutoTexto {...inp('ciudad')} /></Campo>
+          <Campo etiqueta="Estado"><AutoTexto {...inp('estado')} /></Campo>
         </div>
         <Campo etiqueta="Código postal (ZIP)"><input type="text" inputMode="numeric" {...inp('zip')} /></Campo>
       </div>
 
       <div className="tarjeta col">
         <h2>Paquete</h2>
-        <Campo etiqueta="Contenido"><input type="text" {...inp('contenido')} placeholder="Ej. mole, tlayudas, ropa" /></Campo>
+        <Campo etiqueta="Contenido"><AutoTexto minRows={3} {...inp('contenido')} placeholder="Ej. mole, tlayudas, ropa" /></Campo>
         <div className="grid2">
           <Campo etiqueta="Bultos"><input type="text" inputMode="numeric" {...inp('bultos')} /></Campo>
-          <Campo etiqueta="Peso (kg)"><input type="text" inputMode="decimal" {...inp('peso')} placeholder="0.0" /></Campo>
+          <Campo etiqueta="Peso (kg, opcional: se puede capturar después)"><input type="text" inputMode="decimal" {...inp('peso')} placeholder="0.0" /></Campo>
         </div>
         <label className={'check' + (f.perecedero ? ' on' : '')}><input type="checkbox" checked={f.perecedero} onChange={(e) => set('perecedero', e.target.checked)} /> Perecedero</label>
         <Campo etiqueta="Valor declarado (MXN, opcional)"><input type="text" inputMode="decimal" {...inp('valor')} /></Campo>
       </div>
 
       <div className="tarjeta col">
+        <h2>Documentos y medicinas (opcional)</h2>
+        <p className="peq muted" style={{ margin: 0 }}>Se cobran por pieza y se suman al flete. Deja la cantidad vacía si no hay.</p>
+        <div className="grid2">
+          <Campo etiqueta="Documentos: cantidad"><input type="text" inputMode="numeric" {...inp('docCant')} placeholder="0" /></Campo>
+          <Campo etiqueta="Documentos: precio por pieza (MXN)"><input type="text" inputMode="decimal" {...inp('docPrecio')} placeholder="0.00" /></Campo>
+        </div>
+        {dc !== null && dc > 0 && dp !== null && <div className="peq muted" data-testid="sub-doc">Documentos: {dc} × {fmtMXN(dp)} = <b>{fmtMXN(subDoc)}</b></div>}
+        <div className="grid2">
+          <Campo etiqueta="Medicinas: cantidad"><input type="text" inputMode="numeric" {...inp('medCant')} placeholder="0" /></Campo>
+          <Campo etiqueta="Medicinas: precio por pieza (MXN)"><input type="text" inputMode="decimal" {...inp('medPrecio')} placeholder="0.00" /></Campo>
+        </div>
+        {mc !== null && mc > 0 && mp !== null && <div className="peq muted" data-testid="sub-med">Medicinas: {mc} × {fmtMXN(mp)} = <b>{fmtMXN(subMed)}</b></div>}
+        {dc === null && <Aviso tipo="warn">La cantidad de documentos debe ser un número entero.</Aviso>}
+        {mc === null && <Aviso tipo="warn">La cantidad de medicinas debe ser un número entero.</Aviso>}
+        {dc !== null && dc > 0 && dp === null && <Aviso tipo="warn">Escribe el precio por pieza de los documentos.</Aviso>}
+        {mc !== null && mc > 0 && mp === null && <Aviso tipo="warn">Escribe el precio por pieza de las medicinas.</Aviso>}
+      </div>
+
+      <div className="tarjeta col">
         <h2>Cobro</h2>
-        {manual ? (
+        {manual && (
           <>
             {tarifa && <Aviso tipo="warn">La tarifa de {tarifa.destino} está «por definir». Captura el monto a mano.</Aviso>}
-            <Campo etiqueta="Monto a cobrar (MXN)"><input type="text" inputMode="decimal" {...inp('montoManual')} placeholder="0.00" /></Campo>
+            <Campo etiqueta="Monto del flete (MXN)"><input type="text" inputMode="decimal" {...inp('montoManual')} placeholder="0.00" /></Campo>
           </>
-        ) : (
-          <div className="tarjeta panel">
-            <div className="muted peq">{peso !== null && peso > 0 ? `${fmtNum3(peso)} kg × ${fmtMXN(precio)} por kg` : 'Escribe el peso para calcular'}</div>
-            <div className="kpi" style={{ border: 0, padding: 0, background: 'transparent' }}><div className="v" data-testid="monto">{fmtMXN(monto ?? 0)}</div></div>
-          </div>
         )}
+        {fletePendiente && <Aviso tipo="info">El flete queda pendiente: se calcula cuando se capture el peso.</Aviso>}
+        <div className="tarjeta panel col" style={{ gap: '.4rem' }}>
+          <div className="fila entre"><span className="muted">Flete{!manual && pesoValido ? ` (${fmtNum3(peso)} kg × ${fmtMXN(precio)} por kg)` : ''}</span><b data-testid="flete">{flete !== null ? fmtMXN(flete) : 'pendiente'}</b></div>
+          <div className="fila entre"><span className="muted">Documentos y medicinas</span><b>{fmtMXN(extras)}</b></div>
+          <div className="fila entre" style={{ borderTop: '2px solid var(--line)', paddingTop: 6 }}><b>TOTAL a cobrar{flete === null ? ' (sin flete)' : ''}</b>
+            <span className="kpi" style={{ border: 0, padding: 0, background: 'transparent' }}><span className="v" data-testid="monto">{fmtMXN(monto)}</span></span></div>
+        </div>
         <div className="grid2">
           <Campo etiqueta="Método de pago"><select value={f.metodo} onChange={(e) => set('metodo', e.target.value)}>{METODOS_PAGO.map((m) => <option key={m}>{m}</option>)}</select></Campo>
           <Campo etiqueta="Estado del pago"><select value={f.estadoPago} onChange={(e) => set('estadoPago', e.target.value)}>{ESTADOS_PAGO.map((m) => <option key={m}>{m}</option>)}</select></Campo>
@@ -208,9 +257,9 @@ export function NuevaGuia() {
       <details className="tarjeta">
         <summary style={{ fontWeight: 800, cursor: 'pointer', minHeight: 40 }}>Otros datos (opcional)</summary>
         <div className="col" style={{ marginTop: 10 }}>
-          <Campo etiqueta="Recibe"><input type="text" {...inp('recibe')} /></Campo>
-          <Campo etiqueta="Punto de recepción"><input type="text" {...inp('punto')} /></Campo>
-          <Campo etiqueta="Notas"><textarea {...inp('notas')} /></Campo>
+          <Campo etiqueta="Recibe"><AutoTexto {...inp('recibe')} /></Campo>
+          <Campo etiqueta="Punto de recepción"><AutoTexto {...inp('punto')} /></Campo>
+          <Campo etiqueta="Notas"><AutoTexto minRows={2} {...inp('notas')} /></Campo>
         </div>
       </details>
 
@@ -236,6 +285,20 @@ export function GuiaImprimir() {
   const ancho = cfg.data?.ancho_mm ?? 101.6;
   const alto = cfg.data?.alto_mm ?? 152.4;
   const PAG_PEGATINAS = '@page { size: letter; margin: 10mm; }';
+  // Alto real (mm) de la guía más larga. La hoja configurada es un mínimo: si el texto no cabe, la guía se alarga.
+  const [largoMM, setLargoMM] = useState(0);
+  const cargada = !g.cargando && !cfg.cargando && !!g.data;
+
+  /** Mide lo que realmente ocupa cada .guia (px → mm). El rect ya incluye el `zoom` de la escala. */
+  const medir = useCallback((): number => {
+    const hoja = hojaRef.current;
+    if (!hoja) return 0;
+    let max = 0;
+    hoja.querySelectorAll<HTMLElement>('.guia').forEach((el) => { max = Math.max(max, el.getBoundingClientRect().height * 25.4 / 96); });
+    return max;
+  }, []);
+  /** Tamaño de página para la guía: el ancho configurado × el mayor entre el alto configurado y lo medido (+0.5 mm de holgura). */
+  const paginaGuia = (largo: number) => `@page { size: ${ancho}mm ${Math.max(alto, Math.ceil((largo + 0.5) * 10) / 10)}mm; margin: 0; }`;
 
   useEffect(() => {
     const st = document.createElement('style');
@@ -244,14 +307,32 @@ export function GuiaImprimir() {
     return () => { st.remove(); };
   }, []);
 
-  /** Imprime la guía (4 × 6) o las pegatinas (hoja carta) cambiando el tamaño de página solo durante la impresión. */
+  // Mide tras renderizar y cada vez que cambie el tamaño de una guía (fuentes, ventana, configuración).
+  useEffect(() => {
+    const hoja = hojaRef.current;
+    if (!cargada || !hoja) return;
+    const actualizar = () => { if (hoja.dataset.modo !== 'pegatinas') setLargoMM(medir()); };
+    actualizar();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(actualizar) : null;
+    hoja.querySelectorAll('.guia').forEach((el) => ro?.observe(el));
+    window.addEventListener('resize', actualizar);
+    void document.fonts?.ready.then(actualizar);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', actualizar); };
+  }, [cargada, medir, ancho, alto, g.data, cfg.data]);
+
+  // Tamaño de página en reposo (también para Ctrl+P); imprimir() lo recalcula al momento.
+  useEffect(() => { if (estiloPagina.current) estiloPagina.current.textContent = paginaGuia(largoMM); }, [largoMM, ancho, alto]);  
+
+  /** Imprime la guía (original y copia, cada una una página) o las pegatinas (hoja carta) cambiando el tamaño de página solo durante la impresión. */
   function imprimir(modo: 'guia' | 'pegatinas') {
     const st = estiloPagina.current;
     const hoja = hojaRef.current;
-    if (st) st.textContent = modo === 'guia' ? `@page { size: ${ancho}mm ${alto}mm; margin: 0; }` : PAG_PEGATINAS;
     if (hoja) hoja.dataset.modo = modo;
+    const largo = modo === 'guia' ? medir() : largoMM;   // medición fresca, con las guías visibles
+    if (st) st.textContent = modo === 'guia' ? paginaGuia(largo) : PAG_PEGATINAS;
     window.print();
-    if (st) st.textContent = `@page { size: ${ancho}mm ${alto}mm; margin: 0; }`;
+    if (hoja) hoja.dataset.modo = 'guia';
+    if (st) st.textContent = paginaGuia(largo);
   }
 
   if (g.cargando || cfg.cargando) return <Cargando />;
@@ -266,7 +347,7 @@ export function GuiaImprimir() {
       <div className="no-print col">
         {sp.get('nueva') && (
           <Aviso tipo="ok">
-            {sp.get('ya') ? 'Esta guía ya estaba guardada' : 'Guía guardada'} con folio <b>{g.data.folio}</b> · monto <b>{fmtMXN(g.data.pago)}</b>
+            {sp.get('ya') ? 'Esta guía ya estaba guardada' : 'Guía guardada'} con folio <b>{g.data.folio}</b> · {g.data.flete === null ? 'total (flete pendiente) ' : 'total '}<b>{fmtMXN(g.data.pago)}</b>
             {g.data.tarifa_por_kg != null ? <> · tarifa <b>{fmtMXN(g.data.tarifa_por_kg)}</b> por kg</> : null}.
             {sp.get('ya') ? ' Se muestran los datos que ya estaban guardados; si algo está mal, pide la corrección a un administrador.' : ''}
           </Aviso>
@@ -279,7 +360,8 @@ export function GuiaImprimir() {
           <Link className="btn" to={volver}>Listo</Link>
           {perfil?.rol === 'sucursal' && <Link className="btn accent" to="/guia/nueva">Nueva guía</Link>}
         </div>
-        <p className="peq muted">Se imprimen dos hojas de {ancho} × {alto} mm: original y copia del cliente.</p>
+        {largoMM > alto + 0.5 && <Aviso tipo="warn">Esta guía mide {Math.round(largoMM)} mm de largo (la hoja es de {alto} mm) porque el texto es largo: imprímela en papel de rollo continuo.</Aviso>}
+        <p className="peq muted">Se imprimen dos hojas de {ancho} × {alto} mm: original y copia del cliente. Si el texto es largo, la hoja se alarga para que no se corte nada.</p>
       </div>
       <div className="hoja-wrap" ref={hojaRef} data-modo="guia">
         <GuiaHoja guia={g.data} config={cfg.data} etiqueta="ORIGINAL" />
@@ -338,6 +420,7 @@ export function ListaGuias({ admin }: { admin: boolean }) {
               <div>{g.remitente} → {g.destinatario}</div>
               <div className="peq muted">{fechaHoraMX(g.creada_en)} · {g.sucursal} · {g.metodo_pago} · {g.estado_pago}</div>
               {g.anulada && <span className="pill err">Anulada</span>}
+              {g.peso_kg == null && !g.anulada && <span className="pill warn">Sin peso</span>}
             </Link>
           ))}
         </div>
@@ -368,6 +451,9 @@ function ExportarGuias() {
       { titulo: 'Peso kg', valor: (g) => g.peso_kg }, { titulo: 'Perecedero', valor: (g) => (g.perecedero ? 'Sí' : 'No') },
       { titulo: 'Valor declarado MXN', valor: (g) => (g.valor_declarado_mxn != null ? num2(g.valor_declarado_mxn) : '') },
       { titulo: 'Tarifa por kg MXN', valor: (g) => (g.tarifa_por_kg != null ? num2(g.tarifa_por_kg) : '') },
+      { titulo: 'Flete MXN', valor: (g) => (g.flete != null ? num2(g.flete) : '') },
+      { titulo: 'Documentos', valor: (g) => g.documentos_cantidad ?? 0 }, { titulo: 'Precio por documento MXN', valor: (g) => (g.documentos_precio != null ? num2(g.documentos_precio) : '') },
+      { titulo: 'Medicinas', valor: (g) => g.medicinas_cantidad ?? 0 }, { titulo: 'Precio por medicina MXN', valor: (g) => (g.medicinas_precio != null ? num2(g.medicinas_precio) : '') },
       { titulo: 'Monto MXN', valor: (g) => num2(g.pago) }, { titulo: 'Método de pago', valor: (g) => g.metodo_pago },
       { titulo: 'Estado de pago', valor: (g) => g.estado_pago }, { titulo: 'Notas', valor: (g) => g.notas },
     ]);
@@ -388,7 +474,25 @@ export function GuiaDetalle() {
   const [anular, setAnular] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [aviso, setAviso] = useState<string | null>(null);
+  const [capturando, setCapturando] = useState(false);
+  const [pesoTxt, setPesoTxt] = useState('');
+  const [errorPeso, setErrorPeso] = useState<string | null>(null);
   const admin = perfil?.rol === 'administrador';
+
+  async function guardarPeso() {
+    setErrorPeso(null);
+    const p = parseNumero(pesoTxt);
+    if (p === null || p <= 0) { setErrorPeso('Escribe el peso en kilogramos (mayor a 0).'); return; }
+    setOcupado(true);
+    // La base recalcula flete y total al guardar el peso; la RLS decide quién puede.
+    const r = await q<{ id: string; pago: number | null }[]>(supabase.from('guias').update({ peso_kg: p }).eq('id', id!).select('id,pago,peso_kg,flete'));
+    setOcupado(false);
+    if (r.error) { setErrorPeso(r.error); return; }
+    if (!r.data?.length) { setErrorPeso('No se guardó el peso: no tienes permiso o la guía ya no existe.'); return; }
+    setCapturando(false); setPesoTxt(''); setAviso(`Peso guardado (${fmtNum3(p)} kg). Nuevo total de la guía: ${fmtMXN(r.data[0].pago)}. Reimprime la guía para que lleve el peso y el total correctos.`);
+    g.recargar();
+  }
 
   async function hacerAnular() {
     setOcupado(true); setError(null);
@@ -407,20 +511,26 @@ export function GuiaDetalle() {
   return (
     <Pagina titulo={`Guía ${x.folio}`}>
       {error && <Aviso tipo="err">{error}</Aviso>}
+      {aviso && <Aviso tipo="ok">{aviso}</Aviso>}
       {x.anulada && <Aviso tipo="err">Esta guía está ANULADA.</Aviso>}
+      {x.peso_kg == null && !x.anulada && <Aviso tipo="warn">Falta el peso de esta guía{x.flete == null ? ': el flete está pendiente y el total solo incluye documentos y medicinas' : ''}.</Aviso>}
       <div className="acciones">
         <Link className="btn primary" to={`/guia/${x.id}/imprimir`}><Icon n="imprimir" /> Reimprimir</Link>
+        {x.peso_kg == null && !x.anulada && <button className="btn accent" onClick={() => { setErrorPeso(null); setPesoTxt(''); setCapturando(true); }}>Capturar peso</button>}
         {admin && !x.anulada && <button className="btn danger" onClick={() => setAnular(true)}>Anular guía</button>}
         <button className="btn" onClick={() => nav(-1)}>Volver</button>
       </div>
       <div className="tarjeta">
         <h2>Cobro</h2>
-        {fila('Monto', fmtMXN(x.pago))}{fila('Tarifa por kg', x.tarifa_por_kg != null ? fmtMXN(x.tarifa_por_kg) : '')}
+        {fila('Flete', x.flete === null ? 'Pendiente: falta pesar' : x.flete !== undefined ? fmtMXN(x.flete) : '')}
+        {fila('Documentos', Number(x.documentos_cantidad ?? 0) > 0 ? `${x.documentos_cantidad} × ${fmtMXN(x.documentos_precio)} = ${fmtMXN(subtotal(x.documentos_cantidad, x.documentos_precio))}` : '')}
+        {fila('Medicinas', Number(x.medicinas_cantidad ?? 0) > 0 ? `${x.medicinas_cantidad} × ${fmtMXN(x.medicinas_precio)} = ${fmtMXN(subtotal(x.medicinas_cantidad, x.medicinas_precio))}` : '')}
+        {fila('Total', fmtMXN(x.pago))}{fila('Tarifa por kg', x.tarifa_por_kg != null ? fmtMXN(x.tarifa_por_kg) : '')}
         {fila('Método', x.metodo_pago)}{fila('Estado del pago', x.estado_pago)}
       </div>
       <div className="tarjeta">
         <h2>Paquete</h2>
-        {fila('Contenido', x.contenido)}{fila('Bultos', x.bultos)}{fila('Peso', x.peso_kg != null ? `${fmtNum3(x.peso_kg)} kg` : '')}
+        {fila('Contenido', x.contenido)}{fila('Bultos', x.bultos)}{fila('Peso', x.peso_kg != null ? `${fmtNum3(x.peso_kg)} kg` : 'Pendiente')}
         {fila('Perecedero', x.perecedero ? 'Sí' : 'No')}{fila('Valor declarado', x.valor_declarado_mxn ? fmtMXN(x.valor_declarado_mxn) : '')}
         {fila('Recepción', fechaHoraLocal(x.fecha_recepcion))}{fila('Envío', x.fecha_envio ? fechaLarga(x.fecha_envio) : '')}{fila('Sucursal', x.sucursal)}
         {fila('Notas', x.notas)}
@@ -434,16 +544,34 @@ export function GuiaDetalle() {
         {fila('Nombre', x.destinatario)}{fila('Teléfono(s)', x.destinatario_telefonos)}{fila('Dirección', x.direccion_eeuu)}{fila('Ciudad', x.ciudad)}{fila('Estado', x.estado)}{fila('ZIP', x.zip)}
         {fila('Recibe', x.recibe)}{fila('Punto de recepción', x.punto_recepcion)}
       </div>
+      {capturando && (
+        <Confirmar titulo="Capturar peso" textoOk="Guardar peso" ocupado={ocupado} onOk={() => void guardarPeso()} onCancelar={() => setCapturando(false)}
+          texto={<div className="col">
+            {errorPeso && <Aviso tipo="err">{errorPeso}</Aviso>}
+            <p>Guía <b>{x.folio}</b>. Al guardar el peso se calcula el flete y el total.</p>
+            <Campo etiqueta="Peso (kg)"><input type="text" inputMode="decimal" autoFocus value={pesoTxt} onChange={(e) => setPesoTxt(e.target.value)} placeholder="0.0" /></Campo>
+          </div>} />
+      )}
       {anular && <Confirmar titulo="Anular guía" peligro textoOk="Sí, anular" ocupado={ocupado} texto={<p>La guía <b>{x.folio}</b> dejará de contar en los cierres y los tableros. Esta acción no se puede deshacer desde la app.</p>} onOk={() => void hacerAnular()} onCancelar={() => setAnular(false)} />}
     </Pagina>
   );
 }
 
 // ------------------------------------------------------------ Cierre
-export interface FilaCierre { fecha: string; sucursal: string; metodo_pago: string | null; estado_pago: string | null; guias: number; bultos: number; peso_kg: number; monto: number }
+export interface FilaCierre {
+  fecha: string; sucursal: string; metodo_pago: string | null; estado_pago: string | null; guias: number; bultos: number; peso_kg: number; monto: number;
+  // Nuevas en la vista (migración 14). Pueden llegar como texto: usar Number().
+  documentos?: number | string; documentos_monto?: number | string; medicinas?: number | string; medicinas_monto?: number | string;
+  flete?: number | string; flete_pendiente?: number | string;
+}
 
 export function TablaCierre({ filas }: { filas: FilaCierre[] }) {
-  const tot = useMemo(() => filas.reduce((a, r) => ({ guias: a.guias + Number(r.guias), bultos: a.bultos + Number(r.bultos), peso: a.peso + Number(r.peso_kg), monto: a.monto + Number(r.monto) }), { guias: 0, bultos: 0, peso: 0, monto: 0 }), [filas]);
+  const tot = useMemo(() => filas.reduce((a, r) => ({
+    guias: a.guias + Number(r.guias), bultos: a.bultos + Number(r.bultos), peso: a.peso + Number(r.peso_kg), monto: a.monto + Number(r.monto),
+    docs: a.docs + Number(r.documentos ?? 0), docsMonto: a.docsMonto + Number(r.documentos_monto ?? 0),
+    meds: a.meds + Number(r.medicinas ?? 0), medsMonto: a.medsMonto + Number(r.medicinas_monto ?? 0),
+    sinPeso: a.sinPeso + Number(r.flete_pendiente ?? 0),
+  }), { guias: 0, bultos: 0, peso: 0, monto: 0, docs: 0, docsMonto: 0, meds: 0, medsMonto: 0, sinPeso: 0 }), [filas]);
   const pagado = filas.filter((r) => r.estado_pago === 'Pagado').reduce((a, r) => a + Number(r.monto), 0);
   const porMetodo = useMemo(() => {
     const m = new Map<string, { guias: number; monto: number }>();
@@ -458,7 +586,10 @@ export function TablaCierre({ filas }: { filas: FilaCierre[] }) {
         <div className="kpi"><div className="v">{fmtNum3(tot.peso)}</div><div className="l">Kilogramos</div></div>
         <div className="kpi"><div className="v">{fmtMXN(tot.monto)}</div><div className="l">Monto total</div></div>
         <div className="kpi"><div className="v">{fmtMXN(pagado)}</div><div className="l">Pagado (por cobrar: {fmtMXN(tot.monto - pagado)})</div></div>
+        <div className="kpi"><div className="v" data-testid="kpi-docs">{tot.docs}</div><div className="l">Documentos · {fmtMXN(tot.docsMonto)}</div></div>
+        <div className="kpi"><div className="v" data-testid="kpi-meds">{tot.meds}</div><div className="l">Medicinas · {fmtMXN(tot.medsMonto)}</div></div>
       </div>
+      {tot.sinPeso > 0 && <Aviso tipo="warn">{tot.sinPeso} {tot.sinPeso === 1 ? 'guía sin peso: su flete no está incluido' : 'guías sin peso: su flete no está incluido'} en el monto.</Aviso>}
       <div className="tabla-w"><table>
         <thead><tr><th>Método</th><th className="num">Guías</th><th className="num">Monto</th></tr></thead>
         <tbody>{porMetodo.map(([k, v]) => <tr key={k}><td>{k}</td><td className="num">{v.guias}</td><td className="num">{fmtMXN(v.monto)}</td></tr>)}</tbody>

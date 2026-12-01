@@ -83,6 +83,7 @@ function FormularioConfig({ config }: { config: ConfigGuia }) {
     remitente: 'Remitente de ejemplo', remitente_telefono: '', destinatario: 'Destinatario de ejemplo', direccion_eeuu: '',
     ciudad: 'San José', estado: 'CA', zip: '', contenido: 'Mercancía de ejemplo', bultos: 2, peso_kg: 2.35, perecedero: false,
     pago: 564, moneda: 'MXN', metodo_pago: 'Efectivo', estado_pago: 'Pagado', tarifa_por_kg: 240,
+    flete: 564, documentos_cantidad: 0, documentos_precio: null, medicinas_cantidad: 0, medicinas_precio: null,
   } as unknown as Guia;
 
   return (

@@ -93,6 +93,14 @@ export interface Guia {
   notas: string | null;
   tarifa_id?: string | null;
   tarifa_por_kg?: number | null;
+  /** Cobro por envío (peso × tarifa o monto manual). null = pendiente (falta pesar). `pago` es el total. */
+  flete?: number | null;
+  documentos_cantidad?: number | null;
+  /** Precio POR PIEZA. */
+  documentos_precio?: number | null;
+  medicinas_cantidad?: number | null;
+  /** Precio POR PIEZA. */
+  medicinas_precio?: number | null;
 }
 
 export interface ConfigGuia {

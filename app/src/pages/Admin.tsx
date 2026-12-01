@@ -108,8 +108,40 @@ export function CierreDiario() {
         <Campo etiqueta="Fecha"><input type="date" value={fecha} onChange={(e) => e.target.value && setFecha(e.target.value)} /></Campo>
         <Campo etiqueta="Sucursal"><select value={suc} onChange={(e) => setSuc(e.target.value)}><option value="">Todas</option>{(sucs.data ?? []).map((s) => <option key={s.codigo} value={s.codigo}>{s.codigo} · {s.nombre}</option>)}</select></Campo>
       </div>
-      {r.cargando ? <Cargando /> : r.error ? <ErrorCaja error={r.error} onReintentar={r.recargar} /> : <TablaCierre filas={r.data ?? []} />}
+      {r.cargando ? <Cargando /> : r.error ? <ErrorCaja error={r.error} onReintentar={r.recargar} /> : (
+        <>
+          <TablaCierre filas={r.data ?? []} />
+          <DocumentosMedicinasPorSucursal filas={r.data ?? []} />
+        </>
+      )}
     </Pagina>
+  );
+}
+
+/** Conteo de fin de día: documentos y medicinas por sucursal (cantidades y montos). */
+function DocumentosMedicinasPorSucursal({ filas }: { filas: FilaCierre[] }) {
+  const { porSuc, tot } = useMemo(() => {
+    const m = new Map<string, { docs: number; docsMonto: number; meds: number; medsMonto: number }>();
+    const t = { docs: 0, docsMonto: 0, meds: 0, medsMonto: 0 };
+    for (const f of filas) {
+      const c = m.get(f.sucursal) ?? { docs: 0, docsMonto: 0, meds: 0, medsMonto: 0 };
+      const d = Number(f.documentos ?? 0), dm = Number(f.documentos_monto ?? 0), e = Number(f.medicinas ?? 0), em = Number(f.medicinas_monto ?? 0);
+      c.docs += d; c.docsMonto += dm; c.meds += e; c.medsMonto += em;
+      t.docs += d; t.docsMonto += dm; t.meds += e; t.medsMonto += em;
+      m.set(f.sucursal, c);
+    }
+    return { porSuc: [...m.entries()].sort((x, y) => x[0].localeCompare(y[0])), tot: t };
+  }, [filas]);
+  if (!filas.length) return null;
+  return (
+    <section>
+      <h2>Documentos y medicinas por sucursal</h2>
+      <div className="tabla-w"><table>
+        <thead><tr><th>Sucursal</th><th className="num">Documentos</th><th className="num">$ Documentos</th><th className="num">Medicinas</th><th className="num">$ Medicinas</th></tr></thead>
+        <tbody>{porSuc.map(([k, v]) => <tr key={k}><td>{k}</td><td className="num">{v.docs}</td><td className="num">{fmtMXN(v.docsMonto)}</td><td className="num">{v.meds}</td><td className="num">{fmtMXN(v.medsMonto)}</td></tr>)}</tbody>
+        <tfoot><tr><td>Total</td><td className="num">{tot.docs}</td><td className="num">{fmtMXN(tot.docsMonto)}</td><td className="num">{tot.meds}</td><td className="num">{fmtMXN(tot.medsMonto)}</td></tr></tfoot>
+      </table></div>
+    </section>
   );
 }
 

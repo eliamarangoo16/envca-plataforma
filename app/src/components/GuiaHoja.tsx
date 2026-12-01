@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import JsBarcode from 'jsbarcode';
-import { fmtMXN } from '../lib/money';
+import { fmtMXN, subtotal } from '../lib/money';
 import type { ConfigGuia, Guia } from '../lib/types';
 
 /** dd/mm/aaaa a partir de una fecha `YYYY-MM-DD` o un timestamp (hora de México). */
@@ -18,13 +18,26 @@ function fechaRecibido(ts: string | null | undefined): string {
   return fechaCorta(ts);
 }
 
+/** «3 × $50.00 = $150.00» (solo si hay piezas). */
+function extraTexto(cantidad: number | null | undefined, precio: number | null | undefined): string {
+  const c = Number(cantidad ?? 0);
+  if (!(c > 0)) return '';
+  return `${c} × ${fmtMXN(precio)} = ${fmtMXN(subtotal(c, precio))}`;
+}
+
 function pagoTexto(g: Guia): string {
+  const pendiente = g.flete === null && !g.anulada;   // `undefined` = guía de una versión anterior: no es «pendiente»
+  const extras = subtotal(g.documentos_cantidad, g.documentos_precio) + subtotal(g.medicinas_cantidad, g.medicinas_precio);
   if (g.pago == null && !g.estado_pago) return '';
   const partes: string[] = [];
-  if (g.pago != null) partes.push(fmtMXN(g.pago));
+  if (pendiente && extras === 0) partes.push('PENDIENTE');
+  else if (g.pago != null) partes.push(fmtMXN(g.pago));
   if (g.estado_pago) partes.push(g.estado_pago.toUpperCase());
   if (g.estado_pago === 'Pagado' && g.metodo_pago) partes.push(g.metodo_pago.toUpperCase());
-  return partes.join(' · ');
+  let texto = partes.join(' · ');
+  // Desglose corto cuando hay extras (documentos o medicinas).
+  if (extras > 0) texto += `\n${pendiente ? 'Flete pendiente' : `Flete ${fmtMXN(g.flete ?? g.pago)}`} + extras ${fmtMXN(extras)}`;
+  return texto;
 }
 
 function Renglon({ k, v, cls = '' }: { k: string; v: string | number | null | undefined; cls?: string }) {
@@ -57,7 +70,8 @@ function CodigoBarras({ valor }: { valor: string }) {
   return <svg ref={ref} className="g-bar" aria-hidden="true" />;
 }
 
-/** Guía de transportación en hoja de 4 × 6 pulgadas (101.6 × 152.4 mm), igual al formato original. */
+/** Guía de transportación en hoja de 4 × 6 pulgadas (101.6 × 152.4 mm), igual al formato original.
+ *  El alto configurado es un MÍNIMO: si el texto no cabe, la guía se alarga (papel en rollo continuo); nunca se corta ni se reduce la letra. */
 export function GuiaHoja({ guia, config, etiqueta }: { guia: Guia; config: ConfigGuia | null; etiqueta: string }) {
   const h = config?.encabezado ?? {};
   const logo = h.logo && /^(data:image|https?:|\.\/|\/)/.test(h.logo) ? h.logo : null;
@@ -69,12 +83,12 @@ export function GuiaHoja({ guia, config, etiqueta }: { guia: Guia; config: Confi
   const direccionEEUU = [guia.direccion_eeuu, [guia.ciudad, guia.estado].filter(Boolean).join(', '), guia.zip].filter(Boolean).join(', ');
   const detalle = [
     guia.bultos ? `${guia.bultos} bulto${guia.bultos > 1 ? 's' : ''}` : '',
-    guia.peso_kg ? `${Number(guia.peso_kg).toFixed(2)} kg` : '',
+    guia.peso_kg ? `${Number(guia.peso_kg).toFixed(2)} kg` : 'Peso: pendiente',
     guia.valor_declarado_mxn ? `Valor decl. ${fmtMXN(guia.valor_declarado_mxn)}` : '',
   ].filter(Boolean).join(' · ');
 
   return (
-    <section className="guia" style={{ width: '101.6mm', height: `${alto / escala}mm`, zoom: escala, ...(escala > 1 ? { maxWidth: 'none', alignSelf: 'flex-start' } : {}) }} aria-label={`Guía ${guia.folio} ${etiqueta}`}>
+    <section className="guia" style={{ width: '101.6mm', minHeight: `${alto / escala}mm`, zoom: escala, ...(escala > 1 ? { maxWidth: 'none', alignSelf: 'flex-start' } : {}) }} aria-label={`Guía ${guia.folio} ${etiqueta}`}>
       <div className="g-copy">{copia ? 'COPIA PARA EL CLIENTE' : 'ORIGINAL · PEGAR EN EL PAQUETE'}</div>
       <div className="g-frame">
         <div className="g-head">
@@ -105,11 +119,14 @@ export function GuiaHoja({ guia, config, etiqueta }: { guia: Guia; config: Confi
           <Renglon k="RECIBIDO:" v={fechaRecibido(guia.fecha_recepcion)} />
         </div>
         <Renglon k="NOMBRE DEL DESTINATARIO:" v={guia.destinatario} cls="big" />
-        <Renglon k="DIRECCIÓN EN E.E.U.U.:" v={direccionEEUU} cls="l2 big" />
+        <Renglon k="DIRECCIÓN EN E.E.U.U.:" v={direccionEEUU} cls="big" />
         <Renglon k="TELÉFONOS:" v={guia.destinatario_telefonos} />
-        <Renglon k="MERCANCÍA ENVIADA:" v={guia.contenido} cls="l3" />
+        <Renglon k="MERCANCÍA ENVIADA:" v={guia.contenido}  />
         {detalle && <Renglon k="DETALLE:" v={detalle} />}
         {guia.perecedero && <div className="g-cold">PERECEDERO · MANTENER EN FRÍO</div>}
+        {extraTexto(guia.documentos_cantidad, guia.documentos_precio) && <Renglon k="DOCUMENTOS:" v={extraTexto(guia.documentos_cantidad, guia.documentos_precio)} />}
+        {extraTexto(guia.medicinas_cantidad, guia.medicinas_precio) && <Renglon k="MEDICINAS:" v={extraTexto(guia.medicinas_cantidad, guia.medicinas_precio)} />}
+        {guia.flete === null && !guia.anulada && <div className="g-cold">FLETE PENDIENTE: FALTA PESAR</div>}
         <Renglon k="PAGO POR ENVÍO:" v={pagoTexto(guia)} />
         <Renglon k="NOMBRE DEL REMITENTE:" v={guia.remitente} />
         <div className="g-2 wl">

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import { Icon } from './Icon';
 
 export function Cargando({ texto = 'Cargando…' }: { texto?: string }) {
@@ -113,4 +113,34 @@ export function Barras({ filas, formato }: { filas: { etiqueta: string; valor: n
       ))}
     </div>
   );
+}
+
+/**
+ * Texto libre que nunca se corta: un textarea de 1 renglón (o `minRows`) que crece solo con el contenido,
+ * sin límite de renglones, sin maxLength y sin scroll interno.
+ */
+export function AutoTexto({ minRows = 1, ...props }: { minRows?: number } & Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'rows' | 'maxLength'>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const ajustar = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  };
+  // Al montar y en cada cambio de valor (también cuando el valor cambia desde fuera, p. ej. un borrador recuperado).
+  useLayoutEffect(ajustar, [props.value, minRows]);
+  // Si cambia el ancho (giro de pantalla, ventana) cambian los saltos de renglón.
+  // También al hacerse visible (p. ej. dentro de un <details> que estaba cerrado, donde no se puede medir).
+  useEffect(() => {
+    window.addEventListener('resize', ajustar);
+    const el = ref.current;
+    const io = el && typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) ajustar(); })
+      : null;
+    if (el) io?.observe(el);
+    const det = el?.closest('details');
+    det?.addEventListener('toggle', ajustar);
+    return () => { window.removeEventListener('resize', ajustar); io?.disconnect(); det?.removeEventListener('toggle', ajustar); };
+  }, []);
+  return <textarea {...props} ref={ref} rows={minRows} className={'auto' + (props.className ? ` ${props.className}` : '')} onInput={(e) => { ajustar(); props.onInput?.(e); }} />;
 }
