@@ -58,8 +58,12 @@ export interface Tarifa {
   actualizada_en?: string | null;
 }
 
-/** Renglón de documentos o medicinas: `precio` es POR PIEZA. */
-export interface LineaExtra { cantidad: number; precio: number }
+/** Renglón de documentos o medicinas: `precio` es POR PIEZA. `nombre` es opcional (guías anteriores no lo tienen). */
+export interface LineaExtra { nombre?: string | null; cantidad: number; precio: number }
+
+/** Nombre guardado en la lista de documentos o medicinas comunes (tabla `catalogo_extras`). */
+export type TipoExtra = 'documento' | 'medicina';
+export interface ItemCatalogo { id: string; tipo: TipoExtra; nombre: string; activo: boolean }
 
 export interface Guia {
   id: string;
@@ -109,7 +113,7 @@ export interface Guia {
   medicinas_cantidad?: number | null;
   /** Precio POR PIEZA. */
   medicinas_precio?: number | null;
-  /** Renglones {cantidad, precio por pieza}. `*_cantidad` = total de piezas y `*_precio` = precio único (o null si hay varios): los calcula la base. */
+  /** Renglones {nombre?, cantidad, precio por pieza}. `*_cantidad` = total de piezas y `*_precio` = precio único (o null si hay varios): los calcula la base. */
   documentos_detalle?: LineaExtra[] | null;
   medicinas_detalle?: LineaExtra[] | null;
   documentos_monto?: number | null;

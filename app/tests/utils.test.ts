@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcularMonto, csvLineas, fmtMXN, lineasDeGuia, montoLineas, parseNumero, piezasLineas, redondear2, subtotal, textoLineas, totalGuia } from '../src/lib/money';
+import { calcularMonto, contenidoCompleto, csvLineas, lineasConNombre, fmtMXN, lineasDeGuia, montoLineas, parseNumero, piezasLineas, redondear2, subtotal, textoLineas, totalGuia } from '../src/lib/money';
 import { aCSV } from '../src/lib/csv';
 import { clasificarError, mensajeError } from '../src/lib/errors';
 import { diaSemana, fechaMX, proximoEnvio, sumarDias, timestampMX } from '../src/lib/time';
@@ -92,3 +92,33 @@ describe('clasificación de errores', () => {
 });
 
 describe('ids', () => { it('genera uuid v4 únicos', () => { const a = nuevoId(), b = nuevoId(); expect(a).not.toBe(b); expect(a).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/); }); });
+
+describe('nombres de documentos y medicinas', () => {
+  const docs = [{ nombre: 'Acta de nacimiento', cantidad: 2, precio: 50 }, { nombre: 'INE', cantidad: 1, precio: 120 }];
+  it('contenidoCompleto suma los nombres al contenido escrito', () => {
+    expect(contenidoCompleto({ contenido: 'mole', documentos_detalle: docs, medicinas_detalle: [{ nombre: 'Paracetamol', cantidad: 3, precio: 10 }] }))
+      .toBe('mole · Documentos: Acta de nacimiento ×2, INE · Medicinas: Paracetamol ×3');
+  });
+  it('omite partes vacías y no deja separadores sueltos', () => {
+    expect(contenidoCompleto({ contenido: 'mole' })).toBe('mole');
+    expect(contenidoCompleto({ contenido: '  ', documentos_detalle: docs })).toBe('Documentos: Acta de nacimiento ×2, INE');
+    expect(contenidoCompleto({ contenido: null, medicinas_detalle: [{ nombre: 'Aspirina', cantidad: 1, precio: 5 }] })).toBe('Medicinas: Aspirina');
+    expect(contenidoCompleto({ contenido: null })).toBe('');
+  });
+  it('renglones sin nombre y guías anteriores', () => {
+    // En la guía solo se agregan renglones con nombre: las guías anteriores se imprimen igual que antes.
+    expect(contenidoCompleto({ contenido: 'ropa', documentos_detalle: [{ cantidad: 3, precio: 50 }], medicinas_detalle: [{ nombre: '  ', cantidad: 1, precio: 5 }] })).toBe('ropa');
+    expect(contenidoCompleto({ contenido: 'ropa', documentos_detalle: [], documentos_cantidad: 2, documentos_precio: 50 })).toBe('ropa');
+    // Vista previa de la captura: los que faltan se ven como «sin nombre».
+    expect(contenidoCompleto({ contenido: 'ropa', documentos_detalle: [{ cantidad: 3, precio: 50 }], medicinas_detalle: [{ nombre: '  ', cantidad: 1, precio: 5 }] }, true))
+      .toBe('ropa · Documentos: documento sin nombre ×3 · Medicinas: medicina sin nombre');
+  });
+  it('detalle y CSV incluyen el nombre cuando existe', () => {
+    expect(lineasConNombre(docs)).toEqual(['Acta de nacimiento: 2 × $50.00 = $100.00', 'INE: 1 × $120.00 = $120.00']);
+    expect(lineasConNombre([{ cantidad: 2, precio: 50 }])).toEqual(['2 × $50.00 = $100.00']);
+    expect(csvLineas(docs)).toBe('Acta de nacimiento: 2×50.00 + INE: 1×120.00');
+    expect(lineasDeGuia(docs, 3, 50)[0].nombre).toBe('Acta de nacimiento');
+    // el nombre no cambia los montos
+    expect(montoLineas(docs)).toBe(220);
+  });
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { q, traerTodo } from '../lib/api';
@@ -8,15 +8,15 @@ import { useAuth } from '../lib/auth';
 import { nuevoId } from '../lib/ids';
 import { borrarBorrador, cargarBorrador, guardarBorrador } from '../lib/borrador';
 import { esConflictoId } from '../lib/errors';
-import { calcularMonto, csvLineas, fmtMXN, fmtNum3, lineasDeGuia, montoGuia, montoLineas, num2, parseNumero, piezasLineas, redondear2, subtotal, textoLineas, totalGuia } from '../lib/money';
+import { calcularMonto, contenidoCompleto, csvLineas, fmtMXN, fmtNum3, lineasConNombre, lineasDeGuia, montoGuia, montoLineas, num2, parseNumero, piezasLineas, redondear2, subtotal, textoLineas, totalGuia } from '../lib/money';
 import { fechaHoraLocal, fechaHoraMX, fechaLarga, fechaMX, proximoEnvio, timestampMX } from '../lib/time';
-import { ESTADOS_PAGO, METODOS_PAGO, type ConfigGuia, type Guia, type LineaExtra, type Tarifa } from '../lib/types';
+import { ESTADOS_PAGO, METODOS_PAGO, type ConfigGuia, type Guia, type ItemCatalogo, type LineaExtra, type Tarifa, type TipoExtra } from '../lib/types';
 import { Aviso, AutoTexto, Campo, Cargando, Confirmar, ErrorCaja, Pagina, Vacio } from '../components/ui';
 import { GuiaHoja } from '../components/GuiaHoja';
 import { Icon } from '../components/Icon';
 
 // ------------------------------------------------------------ Nueva guía
-interface RenglonForm { cant: string; precio: string }
+interface RenglonForm { nombre: string; cant: string; precio: string }
 
 interface Form {
   tarifaId: string; destino: string;
@@ -42,16 +42,19 @@ const VACIO: Form = {
 /** Resultado de leer los renglones de un rubro: los válidos (para los totales) y un mensaje por cada renglón con error. */
 interface EvaluacionLineas { lineas: LineaExtra[]; errores: (string | null)[]; mensaje: string | null }
 
-/** Lee los renglones. Un renglón totalmente vacío se ignora; si no, necesita cantidad entera ≥ 1 y precio ≥ 0. */
+/** Lee los renglones. Un renglón totalmente vacío se ignora; si no, necesita nombre (2 o más letras), cantidad entera ≥ 1 y precio ≥ 0. */
 function evaluarLineas(rubro: string, filas: RenglonForm[]): EvaluacionLineas {
   const lineas: LineaExtra[] = [];
   const errores = filas.map((r, i): string | null => {
-    if (r.cant.trim() === '' && r.precio.trim() === '') return null;
+    if (!renglonConDatos(r)) return null;
+    const nombre = r.nombre.trim().replace(/\s+/g, ' ');
+    if (nombre.length < 2) return `${rubro}, renglón ${i + 1}: escribe el nombre.`;
+    if (nombre.length > 120) return `${rubro}, renglón ${i + 1}: el nombre es demasiado largo (máximo 120 caracteres).`;
     const c = parseNumero(r.cant);
     if (c === null || !Number.isInteger(c) || c < 1) return `${rubro}, renglón ${i + 1}: la cantidad debe ser un número entero de 1 en adelante.`;
     const p = r.precio.trim() === '' ? null : parseNumero(r.precio);
     if (p === null || p < 0) return `${rubro}, renglón ${i + 1}: escribe el precio por pieza (0 o más).`;
-    lineas.push({ cantidad: c, precio: redondear2(p) });
+    lineas.push({ nombre, cantidad: c, precio: redondear2(p) });
     return null;
   });
   return { lineas, errores, mensaje: errores.find((e) => e !== null) ?? null };
@@ -62,28 +65,37 @@ function formDeBorrador(guardado: Record<string, unknown> | undefined): Partial<
   if (!guardado) return {};
   const { docCant, docPrecio, medCant, medPrecio, ...resto } = guardado as Record<string, unknown> & { docCant?: string; docPrecio?: string; medCant?: string; medPrecio?: string };
   const renglones = (nuevo: unknown, cant: unknown, precio: unknown): RenglonForm[] => {
-    if (Array.isArray(nuevo)) return nuevo.map((r) => ({ cant: String((r as RenglonForm)?.cant ?? ''), precio: String((r as RenglonForm)?.precio ?? '') }));
+    if (Array.isArray(nuevo)) return nuevo.map((r) => ({ nombre: String((r as Partial<RenglonForm>)?.nombre ?? ''), cant: String((r as RenglonForm)?.cant ?? ''), precio: String((r as RenglonForm)?.precio ?? '') }));
     const c = parseNumero(String(cant ?? ''));
-    return c !== null && c > 0 ? [{ cant: String(cant).trim(), precio: String(precio ?? '').trim() }] : [];
+    return c !== null && c > 0 ? [{ nombre: '', cant: String(cant).trim(), precio: String(precio ?? '').trim() }] : [];
   };
   return { ...(resto as Partial<Form>), docs: renglones(resto.docs, docCant, docPrecio), meds: renglones(resto.meds, medCant, medPrecio) };
 }
 
-/** Lista de renglones (cantidad + precio por pieza) de un rubro: documentos o medicinas. */
-function ListaRenglones({ rubro, singular, filas, onCambiar, evaluacion, prueba }: {
+/** Un renglón sin nada escrito (nombre, cantidad y precio vacíos) se ignora. */
+const renglonConDatos = (r: RenglonForm) => !(r.nombre.trim() === '' && r.cant.trim() === '' && r.precio.trim() === '');
+
+/** Lista de renglones (nombre + cantidad + precio por pieza) de un rubro: documentos o medicinas. */
+function ListaRenglones({ rubro, singular, filas, onCambiar, evaluacion, prueba, sugerencias, listaId, etiquetaNombre }: {
   rubro: string; singular: string; filas: RenglonForm[]; onCambiar: (f: RenglonForm[]) => void; evaluacion: EvaluacionLineas; prueba: string;
+  /** Nombres guardados para el autocompletado (vacío si no se pudo cargar: el campo sigue siendo texto libre). */
+  sugerencias: string[]; listaId: string; etiquetaNombre: string;
 }) {
   const cambiar = (i: number, k: keyof RenglonForm, v: string) => onCambiar(filas.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   const quitar = (i: number) => onCambiar(filas.filter((_, j) => j !== i));
   return (
     <div className="col" style={{ gap: '.6rem' }}>
       <h3 style={{ margin: 0 }}>{rubro}</h3>
+      <datalist id={listaId}>{sugerencias.map((n) => <option key={n} value={n} />)}</datalist>
       {filas.map((r, i) => {
         const c = parseNumero(r.cant);
         const p = r.precio.trim() === '' ? null : parseNumero(r.precio);
         const sub = c !== null && Number.isInteger(c) && c >= 1 && p !== null && p >= 0 ? subtotal(c, p) : null;
         return (
           <div key={i} className="tarjeta panel col" style={{ gap: '.5rem' }} data-testid={`${prueba}-renglon`}>
+            <Campo etiqueta={`${etiquetaNombre} (${i + 1})`}>
+              <input type="text" list={listaId} value={r.nombre} onChange={(e) => cambiar(i, 'nombre', e.target.value)} autoComplete="off" maxLength={120} placeholder={`Elige de la lista o escribe uno nuevo`} data-testid={`${prueba}-nombre`} />
+            </Campo>
             <div className="grid2">
               <Campo etiqueta={`${rubro} ${i + 1}: cantidad`}><input type="text" inputMode="numeric" value={r.cant} onChange={(e) => cambiar(i, 'cant', e.target.value)} placeholder="1" /></Campo>
               <Campo etiqueta="Precio por pieza (MXN)"><input type="text" inputMode="decimal" value={r.precio} onChange={(e) => cambiar(i, 'precio', e.target.value)} placeholder="0.00" /></Campo>
@@ -96,7 +108,7 @@ function ListaRenglones({ rubro, singular, filas, onCambiar, evaluacion, prueba 
           </div>
         );
       })}
-      <button className="btn bloque" type="button" onClick={() => onCambiar([...filas, { cant: '1', precio: '' }])}>+ Agregar {singular}</button>
+      <button className="btn bloque" type="button" onClick={() => onCambiar([...filas, { nombre: '', cant: '1', precio: '' }])}>+ Agregar {singular}</button>
       <div className="peq muted" data-testid={`${prueba}-total`}>Total {rubro.toLowerCase()}: {piezasLineas(evaluacion.lineas)} {piezasLineas(evaluacion.lineas) === 1 ? 'pieza' : 'piezas'} · <b>{fmtMXN(montoLineas(evaluacion.lineas))}</b></div>
     </div>
   );
@@ -106,6 +118,12 @@ export function NuevaGuia() {
   const { perfil, userId } = useAuth();
   const nav = useNavigate();
   const tarifas = useQuery<Tarifa[]>(() => q(supabase.from('tarifas').select('id,destino,precio_por_kg,moneda,activa').order('destino')), []);
+  // Nombres guardados de documentos y medicinas (autocompletado). Si la consulta falla, los campos siguen aceptando texto libre.
+  const catalogo = useQuery<ItemCatalogo[]>(() => q(supabase.from('catalogo_extras').select('id,tipo,nombre,activo').eq('activo', true).order('nombre')), []);
+  const sugerencias = useMemo(() => {
+    const por = (t: TipoExtra) => (catalogo.error ? [] : (catalogo.data ?? []).filter((c) => c.tipo === t).map((c) => c.nombre));
+    return { documento: por('documento'), medicina: por('medicina') };
+  }, [catalogo.data, catalogo.error]);
   const uid = userId ?? 'sin-usuario';
   // El id y el formulario sobreviven a salir y volver mientras la guía no esté confirmada (mismo id en cada reintento).
   const [inicial] = useState(() => cargarBorrador<Form>(uid));
@@ -148,6 +166,12 @@ export function NuevaGuia() {
   const montoDocs = montoLineas(evalDocs.lineas);
   const montoMeds = montoLineas(evalMeds.lineas);
   const extras = redondear2(montoDocs + montoMeds);
+  // Vista previa del contenido impreso. Un renglón sin nombre todavía se muestra como «documento sin nombre».
+  const vistaContenido = contenidoCompleto({
+    contenido: f.contenido,
+    documentos_detalle: f.docs.filter(renglonConDatos).map((r) => ({ nombre: r.nombre, cantidad: Number(parseNumero(r.cant) ?? 1), precio: 0 })),
+    medicinas_detalle: f.meds.filter(renglonConDatos).map((r) => ({ nombre: r.nombre, cantidad: Number(parseNumero(r.cant) ?? 1), precio: 0 })),
+  }, true);
   const monto = totalGuia(flete, montoDocs, montoMeds);   // total a cobrar
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
@@ -165,7 +189,9 @@ export function NuevaGuia() {
     if (!f.remitente.trim()) return setError('Escribe el nombre del remitente.');
     if (!f.destinatario.trim()) return setError('Escribe el nombre del destinatario.');
     if (!f.direccion_eeuu.trim()) return setError('Escribe la dirección en EE. UU.');
-    if (!f.contenido.trim()) return setError('Describe el contenido del paquete.');
+    // Con documentos o medicinas, el contenido escrito puede quedar vacío: los nombres se agregan solos.
+    const hayExtras = f.docs.some(renglonConDatos) || f.meds.some(renglonConDatos);
+    if (!f.contenido.trim() && !hayExtras) return setError('Describe el contenido del paquete.');
     const bultos = parseNumero(f.bultos);
     if (bultos === null || bultos < 1 || !Number.isInteger(bultos)) return setError('Los bultos deben ser un número entero de 1 en adelante.');
     if (pesoEscrito && !pesoValido) return setError('El peso debe ser un número mayor a 0 (o déjalo vacío para capturarlo después).');
@@ -275,6 +301,7 @@ export function NuevaGuia() {
       <div className="tarjeta col">
         <h2>Paquete</h2>
         <Campo etiqueta="Contenido"><AutoTexto minRows={3} {...inp('contenido')} placeholder="Ej. mole, tlayudas, ropa" /></Campo>
+        {vistaContenido && <p className="peq muted" style={{ margin: 0 }} data-testid="vista-contenido">En la guía se imprimirá: <b>{vistaContenido}</b></p>}
         <div className="grid2">
           <Campo etiqueta="Bultos"><input type="text" inputMode="numeric" {...inp('bultos')} /></Campo>
           <Campo etiqueta="Peso (kg, opcional: se puede capturar después)"><input type="text" inputMode="decimal" {...inp('peso')} placeholder="0.0" /></Campo>
@@ -285,9 +312,10 @@ export function NuevaGuia() {
 
       <div className="tarjeta col">
         <h2>Documentos y medicinas (opcional)</h2>
-        <p className="peq muted" style={{ margin: 0 }}>Agrega un renglón por cada precio distinto. Si todos cuestan lo mismo, usa un solo renglón con la cantidad.</p>
-        <ListaRenglones rubro="Documentos" singular="documento" filas={f.docs} onCambiar={(x) => set('docs', x)} evaluacion={evalDocs} prueba="doc" />
-        <ListaRenglones rubro="Medicinas" singular="medicina" filas={f.meds} onCambiar={(x) => set('meds', x)} evaluacion={evalMeds} prueba="med" />
+        <p className="peq muted" style={{ margin: 0 }}>Agrega un renglón por cada documento o medicina distinto. Si varios son iguales, usa un solo renglón con la cantidad.</p>
+        <ListaRenglones rubro="Documentos" singular="documento" filas={f.docs} onCambiar={(x) => set('docs', x)} evaluacion={evalDocs} prueba="doc" sugerencias={sugerencias.documento} listaId="lista-nombres-documentos" etiquetaNombre="Nombre del documento" />
+        <ListaRenglones rubro="Medicinas" singular="medicina" filas={f.meds} onCambiar={(x) => set('meds', x)} evaluacion={evalMeds} prueba="med" sugerencias={sugerencias.medicina} listaId="lista-nombres-medicinas" etiquetaNombre="Nombre de la medicina" />
+        <p className="peq muted" style={{ margin: 0 }}>Los nombres se agregan solos al contenido de la guía y se guardan en la lista para la próxima vez.</p>
       </div>
 
       <div className="tarjeta col">
@@ -524,7 +552,7 @@ function ExportarGuias() {
       { titulo: 'Destinatario', valor: (g) => g.destinatario }, { titulo: 'Tel. destinatario', valor: (g) => g.destinatario_telefonos },
       { titulo: 'Dirección EE. UU.', valor: (g) => g.direccion_eeuu }, { titulo: 'Ciudad', valor: (g) => g.ciudad },
       { titulo: 'Estado', valor: (g) => g.estado }, { titulo: 'ZIP', valor: (g) => g.zip },
-      { titulo: 'Contenido', valor: (g) => g.contenido }, { titulo: 'Bultos', valor: (g) => g.bultos },
+      { titulo: 'Contenido', valor: (g) => g.contenido }, { titulo: 'Contenido completo', valor: (g) => contenidoCompleto(g) }, { titulo: 'Bultos', valor: (g) => g.bultos },
       { titulo: 'Peso kg', valor: (g) => g.peso_kg }, { titulo: 'Perecedero', valor: (g) => (g.perecedero ? 'Sí' : 'No') },
       { titulo: 'Valor declarado MXN', valor: (g) => (g.valor_declarado_mxn != null ? num2(g.valor_declarado_mxn) : '') },
       { titulo: 'Tarifa por kg MXN', valor: (g) => (g.tarifa_por_kg != null ? num2(g.tarifa_por_kg) : '') },
@@ -550,6 +578,13 @@ function ExportarGuias() {
 }
 
 // ------------------------------------------------------------ Detalle
+/** Renglones para el detalle: con nombre, uno por línea («Acta de nacimiento: 2 × $50.00 = $100.00»); sin nombres, el texto resumido de siempre. */
+function renglonesDetalle(lineas: LineaExtra[]): ReactNode {
+  if (lineas.length === 0) return '';
+  if (!lineas.some((l) => l.nombre)) return textoLineas(lineas);
+  return lineasConNombre(lineas).map((t, i) => <div key={i}>{t}</div>);
+}
+
 export function GuiaDetalle() {
   const { id } = useParams();
   const { perfil } = useAuth();
@@ -592,7 +627,7 @@ export function GuiaDetalle() {
   if (g.error) return <ErrorCaja error={g.error} onReintentar={g.recargar} />;
   const x = g.data;
   if (!x) return <Vacio>No se encontró la guía (o no tienes permiso para verla).</Vacio>;
-  const fila = (k: string, v: string | number | null | undefined) => v === null || v === undefined || v === '' ? null : <div className="fila entre" style={{ borderBottom: '1px solid #dde2ea', padding: '6px 0' }}><span className="muted">{k}</span><b style={{ textAlign: 'right' }}>{v}</b></div>;
+  const fila = (k: string, v: ReactNode) => v === null || v === undefined || v === '' ? null : <div className="fila entre" style={{ borderBottom: '1px solid #dde2ea', padding: '6px 0' }}><span className="muted">{k}</span><b style={{ textAlign: 'right' }}>{v}</b></div>;
   return (
     <Pagina titulo={`Guía ${x.folio}`}>
       {error && <Aviso tipo="err">{error}</Aviso>}
@@ -609,14 +644,14 @@ export function GuiaDetalle() {
         <h2>Cobro</h2>
         {fila('Flete', x.flete === null ? 'Pendiente: falta pesar' : x.flete !== undefined ? fmtMXN(x.flete) : '')}
         {admin && x.flete_ajustado && <div className="peq muted" data-testid="flete-ajustado" style={{ padding: '4px 0' }}>Flete: {fmtMXN(x.flete)} (ajustado por {x.flete_ajustado_por}; el sistema calculaba {x.flete_calculado != null ? fmtMXN(x.flete_calculado) : 'pendiente de peso'})</div>}
-        {fila('Documentos', textoLineas(lineasDeGuia(x.documentos_detalle, x.documentos_cantidad, x.documentos_precio)))}
-        {fila('Medicinas', textoLineas(lineasDeGuia(x.medicinas_detalle, x.medicinas_cantidad, x.medicinas_precio)))}
+        {fila('Documentos', renglonesDetalle(lineasDeGuia(x.documentos_detalle, x.documentos_cantidad, x.documentos_precio)))}
+        {fila('Medicinas', renglonesDetalle(lineasDeGuia(x.medicinas_detalle, x.medicinas_cantidad, x.medicinas_precio)))}
         {fila('Total', fmtMXN(x.pago))}{fila('Tarifa por kg', x.tarifa_por_kg != null ? fmtMXN(x.tarifa_por_kg) : '')}
         {fila('Método', x.metodo_pago)}{fila('Estado del pago', x.estado_pago)}
       </div>
       <div className="tarjeta">
         <h2>Paquete</h2>
-        {fila('Contenido', x.contenido)}{fila('Bultos', x.bultos)}{fila('Peso', x.peso_kg != null ? `${fmtNum3(x.peso_kg)} kg` : 'Pendiente')}
+        {fila('Contenido', contenidoCompleto(x))}{fila('Bultos', x.bultos)}{fila('Peso', x.peso_kg != null ? `${fmtNum3(x.peso_kg)} kg` : 'Pendiente')}
         {fila('Perecedero', x.perecedero ? 'Sí' : 'No')}{fila('Valor declarado', x.valor_declarado_mxn ? fmtMXN(x.valor_declarado_mxn) : '')}
         {fila('Recepción', fechaHoraLocal(x.fecha_recepcion))}{fila('Envío', x.fecha_envio ? fechaLarga(x.fecha_envio) : '')}{fila('Sucursal', x.sucursal)}
         {fila('Notas', x.notas)}

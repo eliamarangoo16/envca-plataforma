@@ -35,6 +35,7 @@ export const NAV: Record<Rol, NavItem[]> = {
     { a: '/tarifas', t: 'Tarifas', i: 'etiqueta' },
     { a: '/localidades', t: 'Localidades', i: 'mapa' },
     { a: '/rutas', t: 'Rutas', i: 'ruta' },
+    { a: '/documentos-medicinas', t: 'Documentos y medicinas', i: 'lista' },
     { a: '/usuarios', t: 'Usuarios', i: 'usuarios' },
     { a: '/formato-guias', t: 'Formato de guías', i: 'editar' },
     { a: '/bitacora', t: 'Bitácora', i: 'lista' },

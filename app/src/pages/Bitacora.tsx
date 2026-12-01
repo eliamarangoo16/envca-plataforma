@@ -62,12 +62,12 @@ const CAMPOS: Record<string, string> = {
   medicinas_monto: 'Medicinas (monto)',
 };
 
-/** Renglones {cantidad, precio} como «3 × $50.00 + 1 × $120.00»; cualquier otro arreglo u objeto, como texto JSON. */
+/** Renglones {nombre?, cantidad, precio} como «Acta: 3 × $50.00 + INE: 1 × $120.00»; cualquier otro arreglo u objeto, como texto JSON. */
 function textoObjeto(v: unknown): string {
   if (Array.isArray(v)) {
     if (v.length === 0) return 'Sin renglones';
     if (v.every((l) => l && typeof l === 'object' && 'cantidad' in l && 'precio' in l)) {
-      return (v as { cantidad: unknown; precio: unknown }[]).map((l) => `${Number(l.cantidad)} × ${fmtMXN(Number(l.precio))}`).join(' + ');
+      return (v as { nombre?: unknown; cantidad: unknown; precio: unknown }[]).map((l) => `${typeof l.nombre === 'string' && l.nombre.trim() ? `${l.nombre.trim()}: ` : ''}${Number(l.cantidad)} × ${fmtMXN(Number(l.precio))}`).join(' + ');
     }
   }
   try { return JSON.stringify(v); } catch { return String(v); }

@@ -1,4 +1,4 @@
-import type { LineaExtra } from './types';
+import type { Guia, LineaExtra } from './types';
 
 /** Redondea a 2 decimales eliminando el ruido de punto flotante (1.005 -> 1.01). */
 export function redondear2(n: number): number {
@@ -45,7 +45,10 @@ export function lineasDeGuia(
   cantidad: number | null | undefined,
   precio: number | null | undefined,
 ): LineaExtra[] {
-  if (Array.isArray(detalle) && detalle.length > 0) return detalle.map((l) => ({ cantidad: Number(l.cantidad), precio: Number(l.precio) }));
+  if (Array.isArray(detalle) && detalle.length > 0) return detalle.map((l) => {
+    const nombre = typeof l.nombre === 'string' ? l.nombre.trim() : '';
+    return nombre ? { nombre, cantidad: Number(l.cantidad), precio: Number(l.precio) } : { cantidad: Number(l.cantidad), precio: Number(l.precio) };
+  });
   const c = Number(cantidad ?? 0);
   return c > 0 ? [{ cantidad: c, precio: Number(precio ?? 0) }] : [];
 }
@@ -66,9 +69,40 @@ export function textoLineas(lineas: readonly LineaExtra[]): string {
   return `${lineas.map((l) => `${l.cantidad} × ${fmtMXN(l.precio)}`).join(' + ')} = ${fmtMXN(montoLineas(lineas))}`;
 }
 
-/** «3×50.00 + 1×120.00» para CSV (sin símbolo de moneda). */
+/** «3×50.00 + 1×120.00» para CSV (sin símbolo de moneda). Con nombre: «Acta de nacimiento: 3×50.00». */
 export function csvLineas(lineas: readonly LineaExtra[]): string {
-  return lineas.map((l) => `${l.cantidad}×${num2(l.precio)}`).join(' + ');
+  return lineas.map((l) => `${l.nombre?.trim() ? `${l.nombre.trim()}: ` : ''}${l.cantidad}×${num2(l.precio)}`).join(' + ');
+}
+
+/** Un renglón por línea, con nombre: «Acta de nacimiento: 2 × $50.00 = $100.00». Sin nombre: «2 × $50.00 = $100.00». */
+export function lineasConNombre(lineas: readonly LineaExtra[]): string[] {
+  return lineas.map((l) => `${l.nombre?.trim() ? `${l.nombre.trim()}: ` : ''}${l.cantidad} × ${fmtMXN(l.precio)} = ${fmtMXN(subtotal(l.cantidad, l.precio))}`);
+}
+
+/** «Acta de nacimiento ×2, INE»: ×N solo si la cantidad es mayor a 1; sin nombre usa «<singular> sin nombre». */
+export function nombresLineas(lineas: readonly LineaExtra[], sinNombre: string): string {
+  return lineas.map((l) => {
+    const n = l.nombre?.trim() || sinNombre;
+    return Number(l.cantidad) > 1 ? `${n} ×${l.cantidad}` : n;
+  }).join(', ');
+}
+
+type GuiaContenido = Pick<Guia, 'contenido' | 'documentos_detalle' | 'documentos_cantidad' | 'documentos_precio' | 'medicinas_detalle' | 'medicinas_cantidad' | 'medicinas_precio'>;
+
+/**
+ * Contenido que se imprime: lo escrito + « · Documentos: Acta de nacimiento ×2, INE» + « · Medicinas: Paracetamol ×3».
+ * Solo agrega renglones con nombre (las guías anteriores, sin nombres, se imprimen igual que antes).
+ * Con `conSinNombre` (vista previa de la captura) los renglones sin nombre aparecen como «documento sin nombre».
+ */
+export function contenidoCompleto(guia: Partial<GuiaContenido>, conSinNombre = false): string {
+  const filtrar = (ls: LineaExtra[]) => (conSinNombre ? ls : ls.filter((l) => (l.nombre ?? '').trim() !== ''));
+  const docs = filtrar(lineasDeGuia(guia.documentos_detalle, guia.documentos_cantidad, guia.documentos_precio));
+  const meds = filtrar(lineasDeGuia(guia.medicinas_detalle, guia.medicinas_cantidad, guia.medicinas_precio));
+  return [
+    (guia.contenido ?? '').trim(),
+    docs.length ? `Documentos: ${nombresLineas(docs, 'documento sin nombre')}` : '',
+    meds.length ? `Medicinas: ${nombresLineas(meds, 'medicina sin nombre')}` : '',
+  ].filter(Boolean).join(' · ');
 }
 
 const fmt = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: 2, maximumFractionDigits: 2 });

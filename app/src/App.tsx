@@ -9,7 +9,7 @@ import { Perfil } from './pages/Perfil';
 import { RuteroCaptura, RuteroInicio, RuteroRegistros } from './pages/Rutero';
 import { CierreTurno, GuiaDetalle, GuiaImprimir, ListaGuias, NuevaGuia } from './pages/Caja';
 import { Conteos } from './pages/Conteos';
-import { Localidades, RutaDetalle, Rutas } from './pages/Catalogos';
+import { Localidades, NombresExtras, RutaDetalle, Rutas } from './pages/Catalogos';
 import { CierreDiario, Tablero, Tarifas, Usuarios } from './pages/Admin';
 import { ConfigGuiasAdmin } from './pages/ConfigGuias';
 import { Bitacora } from './pages/Bitacora';
@@ -34,6 +34,7 @@ const RUTAS: Def[] = [
   { path: 'guias', roles: N1, el: <ListaGuias admin /> },
   { path: 'cierre-diario', roles: N1, el: <CierreDiario /> },
   { path: 'tarifas', roles: N1, el: <Tarifas /> },
+  { path: 'documentos-medicinas', roles: N1, el: <NombresExtras /> },
   { path: 'usuarios', roles: N1, el: <Usuarios /> },
   { path: 'formato-guias', roles: N1, el: <ConfigGuiasAdmin /> },
   { path: 'bitacora', roles: N1, el: <Bitacora /> },

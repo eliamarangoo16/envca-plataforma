@@ -7,7 +7,7 @@ import { useAuth } from '../lib/auth';
 import { nuevoId } from '../lib/ids';
 import { DIAS } from '../lib/time';
 import type { ErrorRemoto } from '../lib/errors';
-import type { Localidad, Ruta, RutaLocalidad } from '../lib/types';
+import type { ItemCatalogo, Localidad, Ruta, RutaLocalidad, TipoExtra } from '../lib/types';
 import { Aviso, Campo, Cargando, Confirmar, ErrorCaja, Modal, Pagina, Vacio } from '../components/ui';
 import { Icon } from '../components/Icon';
 
@@ -261,5 +261,114 @@ export function RutaDetalle() {
       {borrar && <Confirmar titulo="Borrar ruta" peligro textoOk="Borrar" texto={<p>¿Borrar la ruta <b>{d.ruta.nombre}</b>? Se quitan sus localidades y asignaciones. Si tiene conteos registrados no se podrá borrar; en ese caso desactívala.</p>}
         onOk={() => void (async () => { const r = await q(supabase.from('rutas').delete().eq('id', d.ruta.id).select('id')); setBorrar(false); if (r.error) { setAviso(r.raw?.code === '23503' ? 'No se puede borrar: la ruta tiene conteos registrados. Mejor desactívala.' : r.error); return; } if (!(r.data as unknown[] | null)?.length) { setAviso('No se borró nada: sin permiso.'); return; } nav('/rutas'); })()} onCancelar={() => setBorrar(false)} />}
     </Pagina>
+  );
+}
+
+// ------------------------------------------------------------ Documentos y medicinas (lista de nombres)
+const LISTAS_EXTRAS: { tipo: TipoExtra; titulo: string; singular: string }[] = [
+  { tipo: 'documento', titulo: 'Documentos', singular: 'documento' },
+  { tipo: 'medicina', titulo: 'Medicinas', singular: 'medicina' },
+];
+
+/** Administración de los nombres comunes de documentos y medicinas (solo administrador nivel 1). Quitar = desactivar, no borrar. */
+export function NombresExtras() {
+  const datos = useQuery<ItemCatalogo[]>(() => traerTodo<ItemCatalogo>((a, b) => supabase.from('catalogo_extras').select('id,tipo,nombre,activo').order('nombre').order('id').range(a, b)), []);
+  const [aviso, setAviso] = useState<string | null>(null);
+  return (
+    <Pagina titulo="Documentos y medicinas">
+      <Aviso tipo="info">Estos nombres aparecen como sugerencias al capturar una guía. Los nombres nuevos que escribe caja se agregan solos. Quitar un nombre de la lista no cambia las guías ya emitidas.</Aviso>
+      {aviso && <Aviso tipo="info">{aviso}</Aviso>}
+      {datos.cargando ? <Cargando /> : datos.error ? <ErrorCaja error={datos.error} onReintentar={datos.recargar} /> : (
+        LISTAS_EXTRAS.map((l) => (
+          <ListaNombres key={l.tipo} {...l} items={(datos.data ?? []).filter((x) => x.tipo === l.tipo)} onAviso={setAviso} onCambio={datos.recargar} />
+        ))
+      )}
+    </Pagina>
+  );
+}
+
+function ListaNombres({ tipo, titulo, singular, items, onAviso, onCambio }: {
+  tipo: TipoExtra; titulo: string; singular: string; items: ItemCatalogo[]; onAviso: (m: string | null) => void; onCambio: () => void;
+}) {
+  const { userId } = useAuth();
+  const [txt, setTxt] = useState('');
+  const [edit, setEdit] = useState<ItemCatalogo | 'nuevo' | null>(null);
+  const filas = useMemo(() => items.filter((x) => !txt || norm(x.nombre).includes(norm(txt))), [items, txt]);
+
+  async function cambiarActivo(x: ItemCatalogo, activo: boolean) {
+    onAviso(null);
+    const r = await q(supabase.from('catalogo_extras').update({ activo }).eq('id', x.id).select('id'));
+    if (r.error) return onAviso(r.error);
+    if (!(r.data as unknown[] | null)?.length) return onAviso('No se guardó: no tienes permiso o el nombre ya no existe.');
+    onAviso(activo ? `«${x.nombre}» volvió a la lista.` : `«${x.nombre}» se quitó de la lista.`);
+    onCambio();
+  }
+
+  return (
+    <section className="tarjeta col">
+      <div className="fila entre">
+        <h2 style={{ margin: 0 }}>{titulo} ({items.filter((x) => x.activo).length})</h2>
+        <button className="btn chico accent" onClick={() => { onAviso(null); setEdit('nuevo'); }}><Icon n="mas" /> Agregar</button>
+      </div>
+      <input type="search" placeholder={`Buscar ${singular}…`} value={txt} onChange={(e) => setTxt(e.target.value)} aria-label={`Buscar ${singular}`} />
+      {filas.length === 0 ? <Vacio>{items.length === 0 ? `Aún no hay ${titulo.toLowerCase()} en la lista.` : 'No hay nombres que coincidan.'}</Vacio> : (
+        <div className="lista">
+          {filas.map((x) => (
+            <div className={'item' + (x.activo ? '' : ' pend')} key={x.id}>
+              <div className="fila entre"><span className="t">{x.nombre}</span>{!x.activo && <span className="pill gris">Quitado</span>}</div>
+              <div className="fila" style={{ marginTop: 8 }}>
+                <button className="btn chico" onClick={() => { onAviso(null); setEdit(x); }}><Icon n="editar" /> Renombrar</button>
+                {x.activo
+                  ? <button className="btn chico danger" onClick={() => void cambiarActivo(x, false)}>Quitar de la lista</button>
+                  : <button className="btn chico" onClick={() => void cambiarActivo(x, true)}>Volver a la lista</button>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {edit && <FormNombreExtra tipo={tipo} singular={singular} item={edit === 'nuevo' ? null : edit} userId={userId} onCerrar={() => setEdit(null)} onListo={() => { setEdit(null); onCambio(); }} />}
+    </section>
+  );
+}
+
+function FormNombreExtra({ tipo, singular, item, userId, onCerrar, onListo }: {
+  tipo: TipoExtra; singular: string; item: ItemCatalogo | null; userId: string | null; onCerrar: () => void; onListo: () => void;
+}) {
+  const [nombre, setNombre] = useState(item?.nombre ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [ocupado, setOcupado] = useState(false);
+  async function guardar() {
+    const n = nombre.trim().replace(/\s+/g, ' ');
+    if (n.length < 2) return setError('El nombre debe tener al menos 2 caracteres.');
+    if (n.length > 120) return setError('El nombre es demasiado largo (máximo 120 caracteres).');
+    if (item && n === item.nombre) return onListo();
+    setOcupado(true); setError(null);
+    const r = item
+      ? await q(supabase.from('catalogo_extras').update({ nombre: n }).eq('id', item.id).select('id'))
+      : await q(supabase.from('catalogo_extras').insert({ tipo, nombre: n, creado_por: userId }).select('id'));
+    setOcupado(false);
+    if (r.error && r.raw?.code === '23505' && !item) {
+      // Ya existe: si estaba quitado de la lista, se vuelve a activar en lugar de marcar error.
+      const ya = await q<ItemCatalogo[]>(supabase.from('catalogo_extras').select('id,tipo,nombre,activo').eq('tipo', tipo).ilike('nombre', n.replace(/[%_\\]/g, (c) => `\\${c}`)));
+      const quitado = (ya.data ?? []).find((x) => !x.activo);
+      if (quitado) {
+        const re = await q(supabase.from('catalogo_extras').update({ activo: true }).eq('id', quitado.id).select('id'));
+        if (re.error) return setError(re.error);
+        return onListo();
+      }
+      return setError('Ese nombre ya está en la lista.');
+    }
+    if (r.error) return setError(r.raw?.code === '23505' ? 'Ese nombre ya está en la lista.' : r.error);
+    if (!(r.data as unknown[] | null)?.length) return setError('No se guardó: no tienes permiso para esta acción.');
+    onListo();
+  }
+  return (
+    <Modal titulo={item ? `Renombrar ${singular}` : `Agregar ${singular}`} onCerrar={onCerrar}>
+      <div className="col">
+        {error && <Aviso tipo="err">{error}</Aviso>}
+        <Campo etiqueta={`Nombre del ${singular === 'medicina' ? 'medicamento' : singular}`}><input type="text" value={nombre} maxLength={120} onChange={(e) => setNombre(e.target.value)} autoFocus /></Campo>
+      </div>
+      <div className="acciones"><button className="btn" onClick={onCerrar}>Cancelar</button><button className="btn primary" onClick={() => void guardar()} disabled={ocupado}>Guardar</button></div>
+    </Modal>
   );
 }

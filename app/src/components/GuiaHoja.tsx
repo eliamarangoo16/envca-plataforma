@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import JsBarcode from 'jsbarcode';
-import { fmtMXN, lineasDeGuia, montoGuia, textoLineas } from '../lib/money';
+import { contenidoCompleto, fmtMXN, lineasDeGuia, montoGuia, textoLineas } from '../lib/money';
 import type { ConfigGuia, Guia } from '../lib/types';
 
 /** dd/mm/aaaa a partir de una fecha `YYYY-MM-DD` o un timestamp (hora de México). */
@@ -121,7 +121,7 @@ export function GuiaHoja({ guia, config, etiqueta }: { guia: Guia; config: Confi
         <Renglon k="NOMBRE DEL DESTINATARIO:" v={guia.destinatario} cls="big" />
         <Renglon k="DIRECCIÓN EN E.E.U.U.:" v={direccionEEUU} cls="big" />
         <Renglon k="TELÉFONOS:" v={guia.destinatario_telefonos} />
-        <Renglon k="MERCANCÍA ENVIADA:" v={guia.contenido}  />
+        <Renglon k="MERCANCÍA ENVIADA:" v={contenidoCompleto(guia)} />
         {detalle && <Renglon k="DETALLE:" v={detalle} />}
         {guia.perecedero && <div className="g-cold">PERECEDERO · MANTENER EN FRÍO</div>}
         {documentosTxt && <Renglon k="DOCUMENTOS:" v={documentosTxt} />}
