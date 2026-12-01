@@ -58,6 +58,9 @@ export interface Tarifa {
   actualizada_en?: string | null;
 }
 
+/** Renglón de documentos o medicinas: `precio` es POR PIEZA. */
+export interface LineaExtra { cantidad: number; precio: number }
+
 export interface Guia {
   id: string;
   folio: string;
@@ -96,11 +99,16 @@ export interface Guia {
   /** Cobro por envío (peso × tarifa o monto manual). null = pendiente (falta pesar). `pago` es el total. */
   flete?: number | null;
   documentos_cantidad?: number | null;
-  /** Precio POR PIEZA. */
+  /** Precio POR PIEZA (solo si todos los renglones cuestan lo mismo). */
   documentos_precio?: number | null;
   medicinas_cantidad?: number | null;
   /** Precio POR PIEZA. */
   medicinas_precio?: number | null;
+  /** Renglones {cantidad, precio por pieza}. `*_cantidad` = total de piezas y `*_precio` = precio único (o null si hay varios): los calcula la base. */
+  documentos_detalle?: LineaExtra[] | null;
+  medicinas_detalle?: LineaExtra[] | null;
+  documentos_monto?: number | null;
+  medicinas_monto?: number | null;
 }
 
 export interface ConfigGuia {

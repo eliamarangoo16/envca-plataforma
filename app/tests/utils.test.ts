@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calcularMonto, fmtMXN, parseNumero, redondear2, subtotal, totalGuia } from '../src/lib/money';
+import { calcularMonto, csvLineas, fmtMXN, lineasDeGuia, montoLineas, parseNumero, piezasLineas, redondear2, subtotal, textoLineas, totalGuia } from '../src/lib/money';
 import { aCSV } from '../src/lib/csv';
 import { clasificarError, mensajeError } from '../src/lib/errors';
 import { diaSemana, fechaMX, proximoEnvio, sumarDias, timestampMX } from '../src/lib/time';
@@ -17,10 +17,28 @@ describe('dinero', () => {
     expect(subtotal(3, 50)).toBe(150);
     expect(subtotal(0, null)).toBe(0);
     expect(subtotal(3, 10.005)).toBe(30.03);   // la base guarda 10.01 por pieza
-    expect(totalGuia(564, 3, 50, 2, 25.5)).toBe(765);
-    expect(totalGuia(null, 3, 50, 0, null)).toBe(150);   // flete pendiente: solo extras
-    expect(totalGuia(null, 0, null, 0, null)).toBe(0);
-    expect(totalGuia(100.1, 0, null, 1, 0.2)).toBe(100.3);
+    expect(totalGuia(564, 150, 51)).toBe(765);
+    expect(totalGuia(null, 150, 0)).toBe(150);   // flete pendiente: solo extras
+    expect(totalGuia(null, 0, 0)).toBe(0);
+    expect(totalGuia(100.1, 0, 0.2)).toBe(100.3);
+  });
+  it('renglones con precios distintos', () => {
+    const docs = [{ cantidad: 3, precio: 50 }, { cantidad: 1, precio: 120 }];
+    expect(montoLineas(docs)).toBe(270);
+    expect(piezasLineas(docs)).toBe(4);
+    expect(montoLineas([])).toBe(0);
+    expect(montoLineas(null)).toBe(0);
+    expect(montoLineas([{ cantidad: 2, precio: 10.005 }])).toBe(20.02);   // 2 × 10.01
+    expect(totalGuia(564, montoLineas(docs), montoLineas([{ cantidad: 2, precio: 25.5 }]))).toBe(885);
+    expect(textoLineas([{ cantidad: 3, precio: 50 }])).toMatch(/^3 × \$50\.00 = \$150\.00$/);
+    expect(textoLineas(docs)).toMatch(/^3 × \$50\.00 \+ 1 × \$120\.00 = \$270\.00$/);
+    expect(textoLineas([])).toBe('');
+    expect(csvLineas(docs)).toBe('3×50.00 + 1×120.00');
+  });
+  it('guías anteriores sin detalle caen a cantidad × precio', () => {
+    expect(lineasDeGuia([], 3, 50)).toEqual([{ cantidad: 3, precio: 50 }]);
+    expect(lineasDeGuia(undefined, 0, null)).toEqual([]);
+    expect(lineasDeGuia([{ cantidad: 1, precio: 120 }], 9, 1)).toEqual([{ cantidad: 1, precio: 120 }]);
   });
   it('formatea MXN con 2 decimales', () => { expect(fmtMXN(1234.5)).toMatch(/1,234\.50/); });
   it('parsea coma o punto decimal', () => {

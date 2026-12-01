@@ -53,12 +53,29 @@ const CAMPOS: Record<string, string> = {
   documentos_precio: 'Documentos (precio por pieza)',
   medicinas_cantidad: 'Medicinas (cantidad)',
   medicinas_precio: 'Medicinas (precio por pieza)',
+  documentos_detalle: 'Documentos (renglones)',
+  medicinas_detalle: 'Medicinas (renglones)',
+  documentos_monto: 'Documentos (monto)',
+  medicinas_monto: 'Medicinas (monto)',
 };
+
+/** Renglones {cantidad, precio} como «3 × $50.00 + 1 × $120.00»; cualquier otro arreglo u objeto, como texto JSON. */
+function textoObjeto(v: unknown): string {
+  if (Array.isArray(v)) {
+    if (v.length === 0) return 'Sin renglones';
+    if (v.every((l) => l && typeof l === 'object' && 'cantidad' in l && 'precio' in l)) {
+      return (v as { cantidad: unknown; precio: unknown }[]).map((l) => `${Number(l.cantidad)} × ${fmtMXN(Number(l.precio))}`).join(' + ');
+    }
+  }
+  try { return JSON.stringify(v); } catch { return String(v); }
+}
 
 function valorLegible(campo: string, v: unknown): string {
   if (v === null || v === undefined || v === '') return '—';
   if (typeof v === 'boolean') return v ? 'Sí' : 'No';
-  if (campo === 'pago' || campo === 'valor_declarado_mxn' || campo === 'flete' || campo === 'documentos_precio' || campo === 'medicinas_precio') return fmtMXN(Number(v));
+  if (typeof v === 'string' && campo.endsWith('_detalle') && /^\s*[\[{]/.test(v)) { try { return textoObjeto(JSON.parse(v)); } catch { /* texto normal */ } }
+  if (typeof v === 'object') return textoObjeto(v);
+  if (campo === 'pago' || campo === 'valor_declarado_mxn' || campo === 'flete' || campo === 'documentos_precio' || campo === 'medicinas_precio' || campo === 'documentos_monto' || campo === 'medicinas_monto') return fmtMXN(Number(v));
   return String(v);
 }
 

@@ -8,14 +8,16 @@ import { useAuth } from '../lib/auth';
 import { nuevoId } from '../lib/ids';
 import { borrarBorrador, cargarBorrador, guardarBorrador } from '../lib/borrador';
 import { esConflictoId } from '../lib/errors';
-import { calcularMonto, fmtMXN, fmtNum3, num2, parseNumero, redondear2, subtotal, totalGuia } from '../lib/money';
+import { calcularMonto, csvLineas, fmtMXN, fmtNum3, lineasDeGuia, montoGuia, montoLineas, num2, parseNumero, piezasLineas, redondear2, subtotal, textoLineas, totalGuia } from '../lib/money';
 import { fechaHoraLocal, fechaHoraMX, fechaLarga, fechaMX, proximoEnvio, timestampMX } from '../lib/time';
-import { ESTADOS_PAGO, METODOS_PAGO, type ConfigGuia, type Guia, type Tarifa } from '../lib/types';
+import { ESTADOS_PAGO, METODOS_PAGO, type ConfigGuia, type Guia, type LineaExtra, type Tarifa } from '../lib/types';
 import { Aviso, AutoTexto, Campo, Cargando, Confirmar, ErrorCaja, Pagina, Vacio } from '../components/ui';
 import { GuiaHoja } from '../components/GuiaHoja';
 import { Icon } from '../components/Icon';
 
 // ------------------------------------------------------------ Nueva guía
+interface RenglonForm { cant: string; precio: string }
+
 interface Form {
   tarifaId: string; destino: string;
   remitente: string; remitente_telefono: string; remitente_id: string; remitente_municipio: string; remitente_direccion: string;
@@ -23,21 +25,78 @@ interface Form {
   contenido: string; bultos: string; peso: string; perecedero: boolean; valor: string;
   montoManual: string; metodo: string; estadoPago: string; fechaEnvio: string;
   recibe: string; punto: string; notas: string;
-  docCant: string; docPrecio: string; medCant: string; medPrecio: string;
+  /** Renglones de documentos y medicinas (texto tal como se escribe). Vacío = no hay. */
+  docs: RenglonForm[]; meds: RenglonForm[];
 }
 
 const VACIO: Form = {
   tarifaId: '', destino: '', remitente: '', remitente_telefono: '', remitente_id: '', remitente_municipio: '', remitente_direccion: '',
   destinatario: '', destinatario_telefonos: '', direccion_eeuu: '', ciudad: '', estado: '', zip: '', contenido: '', bultos: '1', peso: '',
   perecedero: false, valor: '', montoManual: '', metodo: 'Efectivo', estadoPago: 'Pagado', fechaEnvio: '', recibe: '', punto: '', notas: '',
-  docCant: '', docPrecio: '', medCant: '', medPrecio: '',
+  docs: [], meds: [],
 };
 
-/** Cantidad de piezas: vacío = 0; si no es un entero ≥ 0 devuelve null. */
-function parseCantidad(s: string): number | null {
-  if (s.trim() === '') return 0;
-  const n = parseNumero(s);
-  return n !== null && Number.isInteger(n) && n >= 0 ? n : null;
+/** Resultado de leer los renglones de un rubro: los válidos (para los totales) y un mensaje por cada renglón con error. */
+interface EvaluacionLineas { lineas: LineaExtra[]; errores: (string | null)[]; mensaje: string | null }
+
+/** Lee los renglones. Un renglón totalmente vacío se ignora; si no, necesita cantidad entera ≥ 1 y precio ≥ 0. */
+function evaluarLineas(rubro: string, filas: RenglonForm[]): EvaluacionLineas {
+  const lineas: LineaExtra[] = [];
+  const errores = filas.map((r, i): string | null => {
+    if (r.cant.trim() === '' && r.precio.trim() === '') return null;
+    const c = parseNumero(r.cant);
+    if (c === null || !Number.isInteger(c) || c < 1) return `${rubro}, renglón ${i + 1}: la cantidad debe ser un número entero de 1 en adelante.`;
+    const p = r.precio.trim() === '' ? null : parseNumero(r.precio);
+    if (p === null || p < 0) return `${rubro}, renglón ${i + 1}: escribe el precio por pieza (0 o más).`;
+    lineas.push({ cantidad: c, precio: redondear2(p) });
+    return null;
+  });
+  return { lineas, errores, mensaje: errores.find((e) => e !== null) ?? null };
+}
+
+/** Un borrador anterior guardaba una sola cantidad y un solo precio: se convierte en un renglón. */
+function formDeBorrador(guardado: Record<string, unknown> | undefined): Partial<Form> {
+  if (!guardado) return {};
+  const { docCant, docPrecio, medCant, medPrecio, ...resto } = guardado as Record<string, unknown> & { docCant?: string; docPrecio?: string; medCant?: string; medPrecio?: string };
+  const renglones = (nuevo: unknown, cant: unknown, precio: unknown): RenglonForm[] => {
+    if (Array.isArray(nuevo)) return nuevo.map((r) => ({ cant: String((r as RenglonForm)?.cant ?? ''), precio: String((r as RenglonForm)?.precio ?? '') }));
+    const c = parseNumero(String(cant ?? ''));
+    return c !== null && c > 0 ? [{ cant: String(cant).trim(), precio: String(precio ?? '').trim() }] : [];
+  };
+  return { ...(resto as Partial<Form>), docs: renglones(resto.docs, docCant, docPrecio), meds: renglones(resto.meds, medCant, medPrecio) };
+}
+
+/** Lista de renglones (cantidad + precio por pieza) de un rubro: documentos o medicinas. */
+function ListaRenglones({ rubro, singular, filas, onCambiar, evaluacion, prueba }: {
+  rubro: string; singular: string; filas: RenglonForm[]; onCambiar: (f: RenglonForm[]) => void; evaluacion: EvaluacionLineas; prueba: string;
+}) {
+  const cambiar = (i: number, k: keyof RenglonForm, v: string) => onCambiar(filas.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const quitar = (i: number) => onCambiar(filas.filter((_, j) => j !== i));
+  return (
+    <div className="col" style={{ gap: '.6rem' }}>
+      <h3 style={{ margin: 0 }}>{rubro}</h3>
+      {filas.map((r, i) => {
+        const c = parseNumero(r.cant);
+        const p = r.precio.trim() === '' ? null : parseNumero(r.precio);
+        const sub = c !== null && Number.isInteger(c) && c >= 1 && p !== null && p >= 0 ? subtotal(c, p) : null;
+        return (
+          <div key={i} className="tarjeta panel col" style={{ gap: '.5rem' }} data-testid={`${prueba}-renglon`}>
+            <div className="grid2">
+              <Campo etiqueta={`${rubro} ${i + 1}: cantidad`}><input type="text" inputMode="numeric" value={r.cant} onChange={(e) => cambiar(i, 'cant', e.target.value)} placeholder="1" /></Campo>
+              <Campo etiqueta="Precio por pieza (MXN)"><input type="text" inputMode="decimal" value={r.precio} onChange={(e) => cambiar(i, 'precio', e.target.value)} placeholder="0.00" /></Campo>
+            </div>
+            <div className="fila entre">
+              <span className="peq muted" data-testid={`${prueba}-sub`}>Subtotal: <b>{sub !== null ? fmtMXN(sub) : '—'}</b></span>
+              <button className="btn chico" type="button" onClick={() => quitar(i)} aria-label={`Quitar ${singular} ${i + 1}`}>Quitar</button>
+            </div>
+            {evaluacion.errores[i] && <Aviso tipo="warn">{evaluacion.errores[i]}</Aviso>}
+          </div>
+        );
+      })}
+      <button className="btn bloque" type="button" onClick={() => onCambiar([...filas, { cant: '1', precio: '' }])}>+ Agregar {singular}</button>
+      <div className="peq muted" data-testid={`${prueba}-total`}>Total {rubro.toLowerCase()}: {piezasLineas(evaluacion.lineas)} {piezasLineas(evaluacion.lineas) === 1 ? 'pieza' : 'piezas'} · <b>{fmtMXN(montoLineas(evaluacion.lineas))}</b></div>
+    </div>
+  );
 }
 
 export function NuevaGuia() {
@@ -48,7 +107,7 @@ export function NuevaGuia() {
   // El id y el formulario sobreviven a salir y volver mientras la guía no esté confirmada (mismo id en cada reintento).
   const [inicial] = useState(() => cargarBorrador<Form>(uid));
   const [f, setF] = useState<Form>(() => {
-    const base: Form = { ...VACIO, fechaEnvio: proximoEnvio(), ...(inicial?.form ?? {}) };
+    const base: Form = { ...VACIO, fechaEnvio: proximoEnvio(), ...formDeBorrador(inicial?.form as unknown as Record<string, unknown> | undefined) };
     if (!base.fechaEnvio || base.fechaEnvio < fechaMX()) base.fechaEnvio = proximoEnvio();   // un borrador viejo no conserva una fecha pasada
     return base;
   });
@@ -75,14 +134,12 @@ export function NuevaGuia() {
   // Flete: con tarifa de precio fijo = peso × precio (sin peso queda pendiente); si no, el monto manual.
   const flete = manual ? (montoManual !== null ? redondear2(montoManual) : null) : pesoValido ? calcularMonto(peso!, precio!) : null;
   const fletePendiente = !manual && !pesoEscrito;
-  const dc = parseCantidad(f.docCant);
-  const mc = parseCantidad(f.medCant);
-  const dp = f.docPrecio.trim() === '' ? null : parseNumero(f.docPrecio);
-  const mp = f.medPrecio.trim() === '' ? null : parseNumero(f.medPrecio);
-  const subDoc = subtotal(dc ?? 0, dp);
-  const subMed = subtotal(mc ?? 0, mp);
-  const extras = redondear2(subDoc + subMed);
-  const monto = totalGuia(flete, dc ?? 0, dp, mc ?? 0, mp);   // total a cobrar
+  const evalDocs = evaluarLineas('Documentos', f.docs);
+  const evalMeds = evaluarLineas('Medicinas', f.meds);
+  const montoDocs = montoLineas(evalDocs.lineas);
+  const montoMeds = montoLineas(evalMeds.lineas);
+  const extras = redondear2(montoDocs + montoMeds);
+  const monto = totalGuia(flete, montoDocs, montoMeds);   // total a cobrar
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((x) => ({ ...x, [k]: v }));
   const inp = (k: keyof Form, props: Record<string, unknown> = {}) => ({ value: f[k] as string, onChange: (e: { target: { value: string } }) => set(k, e.target.value as never), ...props });
@@ -103,10 +160,8 @@ export function NuevaGuia() {
     if (bultos === null || bultos < 1 || !Number.isInteger(bultos)) return setError('Los bultos deben ser un número entero de 1 en adelante.');
     if (pesoEscrito && !pesoValido) return setError('El peso debe ser un número mayor a 0 (o déjalo vacío para capturarlo después).');
     if (manual && (flete === null || flete < 0)) return setError('Captura el monto a cobrar.');
-    if (dc === null) return setError('La cantidad de documentos debe ser un número entero de 0 en adelante.');
-    if (mc === null) return setError('La cantidad de medicinas debe ser un número entero de 0 en adelante.');
-    if (dc > 0 && (dp === null || dp < 0)) return setError('Escribe el precio por pieza de los documentos (0 o más).');
-    if (mc > 0 && (mp === null || mp < 0)) return setError('Escribe el precio por pieza de las medicinas (0 o más).');
+    if (evalDocs.mensaje) return setError(evalDocs.mensaje);
+    if (evalMeds.mensaje) return setError(evalMeds.mensaje);
     const valor = f.valor.trim() === '' ? null : parseNumero(f.valor);
     if (f.valor.trim() !== '' && (valor === null || valor < 0)) return setError('El valor declarado no es válido.');
 
@@ -122,10 +177,10 @@ export function NuevaGuia() {
       recibe: f.recibe.trim() || null, punto_recepcion: f.punto.trim() || null, notas: f.notas.trim() || null,
       tarifa_id: tarifa?.id ?? null,
       flete,
-      documentos_cantidad: dc, documentos_precio: dc > 0 ? redondear2(dp!) : null,
-      medicinas_cantidad: mc, medicinas_precio: mc > 0 ? redondear2(mp!) : null,
-      // `folio` y `tarifa_por_kg` no se envían: los fija la base de datos. La base también recalcula `flete`
-      // (peso × tarifa) y `pago` (= total: flete + documentos + medicinas); `flete` solo cuenta con tarifa «por definir» o sin tarifa.
+      documentos_detalle: evalDocs.lineas, medicinas_detalle: evalMeds.lineas,
+      // `folio` y `tarifa_por_kg` no se envían: los fija la base de datos. La base también calcula las piezas y montos de
+      // documentos y medicinas (a partir de los renglones), `flete` (peso × tarifa) y `pago` (= total: flete + documentos + medicinas);
+      // `flete` solo cuenta con tarifa «por definir» o sin tarifa.
     };
     setGuardando(true);
     setIntentado(true);   // desde aquí la guía pudo llegar al servidor aunque la respuesta se pierda
@@ -216,21 +271,9 @@ export function NuevaGuia() {
 
       <div className="tarjeta col">
         <h2>Documentos y medicinas (opcional)</h2>
-        <p className="peq muted" style={{ margin: 0 }}>Se cobran por pieza y se suman al flete. Deja la cantidad vacía si no hay.</p>
-        <div className="grid2">
-          <Campo etiqueta="Documentos: cantidad"><input type="text" inputMode="numeric" {...inp('docCant')} placeholder="0" /></Campo>
-          <Campo etiqueta="Documentos: precio por pieza (MXN)"><input type="text" inputMode="decimal" {...inp('docPrecio')} placeholder="0.00" /></Campo>
-        </div>
-        {dc !== null && dc > 0 && dp !== null && <div className="peq muted" data-testid="sub-doc">Documentos: {dc} × {fmtMXN(dp)} = <b>{fmtMXN(subDoc)}</b></div>}
-        <div className="grid2">
-          <Campo etiqueta="Medicinas: cantidad"><input type="text" inputMode="numeric" {...inp('medCant')} placeholder="0" /></Campo>
-          <Campo etiqueta="Medicinas: precio por pieza (MXN)"><input type="text" inputMode="decimal" {...inp('medPrecio')} placeholder="0.00" /></Campo>
-        </div>
-        {mc !== null && mc > 0 && mp !== null && <div className="peq muted" data-testid="sub-med">Medicinas: {mc} × {fmtMXN(mp)} = <b>{fmtMXN(subMed)}</b></div>}
-        {dc === null && <Aviso tipo="warn">La cantidad de documentos debe ser un número entero.</Aviso>}
-        {mc === null && <Aviso tipo="warn">La cantidad de medicinas debe ser un número entero.</Aviso>}
-        {dc !== null && dc > 0 && dp === null && <Aviso tipo="warn">Escribe el precio por pieza de los documentos.</Aviso>}
-        {mc !== null && mc > 0 && mp === null && <Aviso tipo="warn">Escribe el precio por pieza de las medicinas.</Aviso>}
+        <p className="peq muted" style={{ margin: 0 }}>Agrega un renglón por cada precio distinto. Si todos cuestan lo mismo, usa un solo renglón con la cantidad.</p>
+        <ListaRenglones rubro="Documentos" singular="documento" filas={f.docs} onCambiar={(x) => set('docs', x)} evaluacion={evalDocs} prueba="doc" />
+        <ListaRenglones rubro="Medicinas" singular="medicina" filas={f.meds} onCambiar={(x) => set('meds', x)} evaluacion={evalMeds} prueba="med" />
       </div>
 
       <div className="tarjeta col">
@@ -452,8 +495,12 @@ function ExportarGuias() {
       { titulo: 'Valor declarado MXN', valor: (g) => (g.valor_declarado_mxn != null ? num2(g.valor_declarado_mxn) : '') },
       { titulo: 'Tarifa por kg MXN', valor: (g) => (g.tarifa_por_kg != null ? num2(g.tarifa_por_kg) : '') },
       { titulo: 'Flete MXN', valor: (g) => (g.flete != null ? num2(g.flete) : '') },
-      { titulo: 'Documentos', valor: (g) => g.documentos_cantidad ?? 0 }, { titulo: 'Precio por documento MXN', valor: (g) => (g.documentos_precio != null ? num2(g.documentos_precio) : '') },
-      { titulo: 'Medicinas', valor: (g) => g.medicinas_cantidad ?? 0 }, { titulo: 'Precio por medicina MXN', valor: (g) => (g.medicinas_precio != null ? num2(g.medicinas_precio) : '') },
+      { titulo: 'Documentos', valor: (g) => g.documentos_cantidad ?? 0 },
+      { titulo: 'Detalle documentos', valor: (g) => csvLineas(lineasDeGuia(g.documentos_detalle, g.documentos_cantidad, g.documentos_precio)) },
+      { titulo: 'Documentos MXN', valor: (g) => num2(montoGuia(g.documentos_monto, g.documentos_detalle, g.documentos_cantidad, g.documentos_precio)) },
+      { titulo: 'Medicinas', valor: (g) => g.medicinas_cantidad ?? 0 },
+      { titulo: 'Detalle medicinas', valor: (g) => csvLineas(lineasDeGuia(g.medicinas_detalle, g.medicinas_cantidad, g.medicinas_precio)) },
+      { titulo: 'Medicinas MXN', valor: (g) => num2(montoGuia(g.medicinas_monto, g.medicinas_detalle, g.medicinas_cantidad, g.medicinas_precio)) },
       { titulo: 'Monto MXN', valor: (g) => num2(g.pago) }, { titulo: 'Método de pago', valor: (g) => g.metodo_pago },
       { titulo: 'Estado de pago', valor: (g) => g.estado_pago }, { titulo: 'Notas', valor: (g) => g.notas },
     ]);
@@ -523,8 +570,8 @@ export function GuiaDetalle() {
       <div className="tarjeta">
         <h2>Cobro</h2>
         {fila('Flete', x.flete === null ? 'Pendiente: falta pesar' : x.flete !== undefined ? fmtMXN(x.flete) : '')}
-        {fila('Documentos', Number(x.documentos_cantidad ?? 0) > 0 ? `${x.documentos_cantidad} × ${fmtMXN(x.documentos_precio)} = ${fmtMXN(subtotal(x.documentos_cantidad, x.documentos_precio))}` : '')}
-        {fila('Medicinas', Number(x.medicinas_cantidad ?? 0) > 0 ? `${x.medicinas_cantidad} × ${fmtMXN(x.medicinas_precio)} = ${fmtMXN(subtotal(x.medicinas_cantidad, x.medicinas_precio))}` : '')}
+        {fila('Documentos', textoLineas(lineasDeGuia(x.documentos_detalle, x.documentos_cantidad, x.documentos_precio)))}
+        {fila('Medicinas', textoLineas(lineasDeGuia(x.medicinas_detalle, x.medicinas_cantidad, x.medicinas_precio)))}
         {fila('Total', fmtMXN(x.pago))}{fila('Tarifa por kg', x.tarifa_por_kg != null ? fmtMXN(x.tarifa_por_kg) : '')}
         {fila('Método', x.metodo_pago)}{fila('Estado del pago', x.estado_pago)}
       </div>

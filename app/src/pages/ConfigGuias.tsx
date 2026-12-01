@@ -82,8 +82,9 @@ function FormularioConfig({ config }: { config: ConfigGuia }) {
     id: 'muestra', folio: 'SPH-0000', sucursal: 'SPH', creada_en: '', anulada: false, fecha_recepcion: null, fecha_envio: null,
     remitente: 'Remitente de ejemplo', remitente_telefono: '', destinatario: 'Destinatario de ejemplo', direccion_eeuu: '',
     ciudad: 'San José', estado: 'CA', zip: '', contenido: 'Mercancía de ejemplo', bultos: 2, peso_kg: 2.35, perecedero: false,
-    pago: 564, moneda: 'MXN', metodo_pago: 'Efectivo', estado_pago: 'Pagado', tarifa_por_kg: 240,
-    flete: 564, documentos_cantidad: 0, documentos_precio: null, medicinas_cantidad: 0, medicinas_precio: null,
+    pago: 834, moneda: 'MXN', metodo_pago: 'Efectivo', estado_pago: 'Pagado', tarifa_por_kg: 240,
+    flete: 564, documentos_detalle: [{ cantidad: 3, precio: 50 }, { cantidad: 1, precio: 120 }], documentos_cantidad: 4, documentos_precio: null, documentos_monto: 270,
+    medicinas_detalle: [], medicinas_cantidad: 0, medicinas_precio: null, medicinas_monto: 0,
   } as unknown as Guia;
 
   return (

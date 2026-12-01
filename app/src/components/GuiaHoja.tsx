@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import JsBarcode from 'jsbarcode';
-import { fmtMXN, subtotal } from '../lib/money';
+import { fmtMXN, lineasDeGuia, montoGuia, textoLineas } from '../lib/money';
 import type { ConfigGuia, Guia } from '../lib/types';
 
 /** dd/mm/aaaa a partir de una fecha `YYYY-MM-DD` o un timestamp (hora de México). */
@@ -18,16 +18,14 @@ function fechaRecibido(ts: string | null | undefined): string {
   return fechaCorta(ts);
 }
 
-/** «3 × $50.00 = $150.00» (solo si hay piezas). */
-function extraTexto(cantidad: number | null | undefined, precio: number | null | undefined): string {
-  const c = Number(cantidad ?? 0);
-  if (!(c > 0)) return '';
-  return `${c} × ${fmtMXN(precio)} = ${fmtMXN(subtotal(c, precio))}`;
+/** «3 × $50.00 = $150.00» (un renglón) o «3 × $50.00 + 1 × $120.00 = $270.00» (varios). Guías anteriores sin detalle: cantidad × precio. */
+function extraTexto(detalle: Guia['documentos_detalle'], cantidad: number | null | undefined, precio: number | null | undefined): string {
+  return textoLineas(lineasDeGuia(detalle, cantidad, precio));
 }
 
 function pagoTexto(g: Guia): string {
   const pendiente = g.flete === null && !g.anulada;   // `undefined` = guía de una versión anterior: no es «pendiente»
-  const extras = subtotal(g.documentos_cantidad, g.documentos_precio) + subtotal(g.medicinas_cantidad, g.medicinas_precio);
+  const extras = montoGuia(g.documentos_monto, g.documentos_detalle, g.documentos_cantidad, g.documentos_precio) + montoGuia(g.medicinas_monto, g.medicinas_detalle, g.medicinas_cantidad, g.medicinas_precio);
   if (g.pago == null && !g.estado_pago) return '';
   const partes: string[] = [];
   if (pendiente && extras === 0) partes.push('PENDIENTE');
@@ -81,6 +79,8 @@ export function GuiaHoja({ guia, config, etiqueta }: { guia: Guia; config: Confi
   // La guía se diseña para 101.6 mm de ancho; en tamaños más grandes todo el contenido se escala con `zoom`.
   const escala = ancho / 101.6;
   const direccionEEUU = [guia.direccion_eeuu, [guia.ciudad, guia.estado].filter(Boolean).join(', '), guia.zip].filter(Boolean).join(', ');
+  const documentosTxt = extraTexto(guia.documentos_detalle, guia.documentos_cantidad, guia.documentos_precio);
+  const medicinasTxt = extraTexto(guia.medicinas_detalle, guia.medicinas_cantidad, guia.medicinas_precio);
   const detalle = [
     guia.bultos ? `${guia.bultos} bulto${guia.bultos > 1 ? 's' : ''}` : '',
     guia.peso_kg ? `${Number(guia.peso_kg).toFixed(2)} kg` : 'Peso: pendiente',
@@ -124,8 +124,8 @@ export function GuiaHoja({ guia, config, etiqueta }: { guia: Guia; config: Confi
         <Renglon k="MERCANCÍA ENVIADA:" v={guia.contenido}  />
         {detalle && <Renglon k="DETALLE:" v={detalle} />}
         {guia.perecedero && <div className="g-cold">PERECEDERO · MANTENER EN FRÍO</div>}
-        {extraTexto(guia.documentos_cantidad, guia.documentos_precio) && <Renglon k="DOCUMENTOS:" v={extraTexto(guia.documentos_cantidad, guia.documentos_precio)} />}
-        {extraTexto(guia.medicinas_cantidad, guia.medicinas_precio) && <Renglon k="MEDICINAS:" v={extraTexto(guia.medicinas_cantidad, guia.medicinas_precio)} />}
+        {documentosTxt && <Renglon k="DOCUMENTOS:" v={documentosTxt} />}
+        {medicinasTxt && <Renglon k="MEDICINAS:" v={medicinasTxt} />}
         {guia.flete === null && !guia.anulada && <div className="g-cold">FLETE PENDIENTE: FALTA PESAR</div>}
         <Renglon k="PAGO POR ENVÍO:" v={pagoTexto(guia)} />
         <Renglon k="NOMBRE DEL REMITENTE:" v={guia.remitente} />
