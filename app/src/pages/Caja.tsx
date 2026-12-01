@@ -23,7 +23,10 @@ interface Form {
   remitente: string; remitente_telefono: string; remitente_id: string; remitente_municipio: string; remitente_direccion: string;
   destinatario: string; destinatario_telefonos: string; direccion_eeuu: string; ciudad: string; estado: string; zip: string;
   contenido: string; bultos: string; peso: string; perecedero: boolean; valor: string;
-  montoManual: string; metodo: string; estadoPago: string; fechaEnvio: string;
+  montoManual: string;
+  /** Cambiar el flete (solo con tarifa de precio fijo): casilla, monto y nombre de quien modifica el precio. */
+  ajustar: boolean; montoAjustado: string; ajustadoPor: string;
+  metodo: string; estadoPago: string; fechaEnvio: string;
   recibe: string; punto: string; notas: string;
   /** Renglones de documentos y medicinas (texto tal como se escribe). Vacío = no hay. */
   docs: RenglonForm[]; meds: RenglonForm[];
@@ -32,7 +35,7 @@ interface Form {
 const VACIO: Form = {
   tarifaId: '', destino: '', remitente: '', remitente_telefono: '', remitente_id: '', remitente_municipio: '', remitente_direccion: '',
   destinatario: '', destinatario_telefonos: '', direccion_eeuu: '', ciudad: '', estado: '', zip: '', contenido: '', bultos: '1', peso: '',
-  perecedero: false, valor: '', montoManual: '', metodo: 'Efectivo', estadoPago: 'Pagado', fechaEnvio: '', recibe: '', punto: '', notas: '',
+  perecedero: false, valor: '', montoManual: '', ajustar: false, montoAjustado: '', ajustadoPor: '', metodo: 'Efectivo', estadoPago: 'Pagado', fechaEnvio: '', recibe: '', punto: '', notas: '',
   docs: [], meds: [],
 };
 
@@ -132,8 +135,14 @@ export function NuevaGuia() {
   const manual = !tarifa || precio === null;
   const montoManual = parseNumero(f.montoManual);
   // Flete: con tarifa de precio fijo = peso × precio (sin peso queda pendiente); si no, el monto manual.
-  const flete = manual ? (montoManual !== null ? redondear2(montoManual) : null) : pesoValido ? calcularMonto(peso!, precio!) : null;
-  const fletePendiente = !manual && !pesoEscrito;
+  // Con tarifa de precio fijo, el flete puede cambiarse a mano (opcional); entonces la base exige el nombre de quien lo modificó.
+  const ajustando = !manual && f.ajustar;
+  const montoAjustado = parseNumero(f.montoAjustado);
+  const calculado = !manual && pesoValido ? calcularMonto(peso!, precio!) : null;
+  const flete = manual ? (montoManual !== null ? redondear2(montoManual) : null)
+    : ajustando ? (montoAjustado !== null ? redondear2(montoAjustado) : null)
+    : calculado;
+  const fletePendiente = !manual && !ajustando && !pesoEscrito;
   const evalDocs = evaluarLineas('Documentos', f.docs);
   const evalMeds = evaluarLineas('Medicinas', f.meds);
   const montoDocs = montoLineas(evalDocs.lineas);
@@ -146,7 +155,8 @@ export function NuevaGuia() {
 
   function elegirTarifa(id: string) {
     const t = lista.find((x) => x.id === id);
-    setF((x) => ({ ...x, tarifaId: id, destino: t?.destino ?? '', ciudad: x.ciudad || t?.destino || '' }));
+    // Al cambiar de tarifa se quita el ajuste del flete: el monto escrito era para la tarifa anterior.
+    setF((x) => ({ ...x, tarifaId: id, destino: t?.destino ?? '', ciudad: x.ciudad || t?.destino || '', ajustar: false, montoAjustado: '' }));
   }
 
   async function guardar() {
@@ -160,6 +170,8 @@ export function NuevaGuia() {
     if (bultos === null || bultos < 1 || !Number.isInteger(bultos)) return setError('Los bultos deben ser un número entero de 1 en adelante.');
     if (pesoEscrito && !pesoValido) return setError('El peso debe ser un número mayor a 0 (o déjalo vacío para capturarlo después).');
     if (manual && (flete === null || flete < 0)) return setError('Captura el monto a cobrar.');
+    if (ajustando && (flete === null || flete < 0)) return setError('Escribe el monto del flete ajustado (0 o más).');
+    if (ajustando && f.ajustadoPor.trim().length < 2) return setError('Escribe el nombre de quien modifica el precio del flete.');
     if (evalDocs.mensaje) return setError(evalDocs.mensaje);
     if (evalMeds.mensaje) return setError(evalMeds.mensaje);
     const valor = f.valor.trim() === '' ? null : parseNumero(f.valor);
@@ -177,6 +189,8 @@ export function NuevaGuia() {
       recibe: f.recibe.trim() || null, punto_recepcion: f.punto.trim() || null, notas: f.notas.trim() || null,
       tarifa_id: tarifa?.id ?? null,
       flete,
+      flete_ajustado: ajustando,
+      ...(ajustando ? { flete_ajustado_por: f.ajustadoPor.trim() } : {}),
       documentos_detalle: evalDocs.lineas, medicinas_detalle: evalMeds.lineas,
       // `folio` y `tarifa_por_kg` no se envían: los fija la base de datos. La base también calcula las piezas y montos de
       // documentos y medicinas (a partir de los renglones), `flete` (peso × tarifa) y `pago` (= total: flete + documentos + medicinas);
@@ -284,9 +298,28 @@ export function NuevaGuia() {
             <Campo etiqueta="Monto del flete (MXN)"><input type="text" inputMode="decimal" {...inp('montoManual')} placeholder="0.00" /></Campo>
           </>
         )}
+        {!manual && (
+          <>
+            <label className={'check' + (f.ajustar ? ' on' : '')}>
+              <input type="checkbox" checked={f.ajustar} onChange={(e) => {
+                const on = e.target.checked;
+                setF((x) => ({ ...x, ajustar: on, montoAjustado: on && x.montoAjustado.trim() === '' && calculado !== null ? String(calculado) : x.montoAjustado }));
+              }} /> Cambiar el monto del flete
+            </label>
+            {ajustando && (
+              <>
+                <p className="peq muted" style={{ margin: 0 }} data-testid="flete-calculado">
+                  Calculado por el sistema: {pesoValido ? `${fmtNum3(peso)} kg × ${fmtMXN(precio)} = ${fmtMXN(calculado)}` : 'pendiente de peso'}
+                </p>
+                <Campo etiqueta="Monto del flete (MXN)"><input type="text" inputMode="decimal" {...inp('montoAjustado')} placeholder="0.00" /></Campo>
+                <Campo etiqueta="Nombre de quien modifica el precio"><AutoTexto {...inp('ajustadoPor', { autoComplete: 'off' })} /></Campo>
+              </>
+            )}
+          </>
+        )}
         {fletePendiente && <Aviso tipo="info">El flete queda pendiente: se calcula cuando se capture el peso.</Aviso>}
         <div className="tarjeta panel col" style={{ gap: '.4rem' }}>
-          <div className="fila entre"><span className="muted">Flete{!manual && pesoValido ? ` (${fmtNum3(peso)} kg × ${fmtMXN(precio)} por kg)` : ''}</span><b data-testid="flete">{flete !== null ? fmtMXN(flete) : 'pendiente'}</b></div>
+          <div className="fila entre"><span className="muted">Flete{!manual && !ajustando && pesoValido ? ` (${fmtNum3(peso)} kg × ${fmtMXN(precio)} por kg)` : ''}</span><b data-testid="flete">{flete !== null ? fmtMXN(flete) : 'pendiente'}</b></div>
           <div className="fila entre"><span className="muted">Documentos y medicinas</span><b>{fmtMXN(extras)}</b></div>
           <div className="fila entre" style={{ borderTop: '2px solid var(--line)', paddingTop: 6 }}><b>TOTAL a cobrar{flete === null ? ' (sin flete)' : ''}</b>
             <span className="kpi" style={{ border: 0, padding: 0, background: 'transparent' }}><span className="v" data-testid="monto">{fmtMXN(monto)}</span></span></div>
@@ -435,7 +468,7 @@ export function ListaGuias({ admin }: { admin: boolean }) {
   useEffect(() => {
     let vivo = true;
     setCargando(true);
-    let qy = supabase.from('guias').select('id,folio,sucursal,creada_en,anulada,remitente,destinatario,ciudad,peso_kg,pago,metodo_pago,estado_pago,bultos');
+    let qy = supabase.from('guias').select('id,folio,sucursal,creada_en,anulada,remitente,destinatario,ciudad,peso_kg,pago,metodo_pago,estado_pago,bultos,flete_ajustado');
     if (buscar) {
       const s = buscar.replace(/[,()%*]/g, ' ');
       qy = qy.or(`folio.ilike.%${s}%,remitente.ilike.%${s}%,destinatario.ilike.%${s}%`);
@@ -464,6 +497,7 @@ export function ListaGuias({ admin }: { admin: boolean }) {
               <div className="peq muted">{fechaHoraMX(g.creada_en)} · {g.sucursal} · {g.metodo_pago} · {g.estado_pago}</div>
               {g.anulada && <span className="pill err">Anulada</span>}
               {g.peso_kg == null && !g.anulada && <span className="pill warn">Sin peso</span>}
+              {admin && g.flete_ajustado && !g.anulada && <span className="pill">Flete ajustado</span>}
             </Link>
           ))}
         </div>
@@ -495,6 +529,9 @@ function ExportarGuias() {
       { titulo: 'Valor declarado MXN', valor: (g) => (g.valor_declarado_mxn != null ? num2(g.valor_declarado_mxn) : '') },
       { titulo: 'Tarifa por kg MXN', valor: (g) => (g.tarifa_por_kg != null ? num2(g.tarifa_por_kg) : '') },
       { titulo: 'Flete MXN', valor: (g) => (g.flete != null ? num2(g.flete) : '') },
+      { titulo: 'Flete calculado MXN', valor: (g) => (g.flete_calculado != null ? num2(g.flete_calculado) : '') },
+      { titulo: 'Flete ajustado', valor: (g) => (g.flete_ajustado ? 'Sí' : 'No') },
+      { titulo: 'Ajustado por', valor: (g) => g.flete_ajustado_por },
       { titulo: 'Documentos', valor: (g) => g.documentos_cantidad ?? 0 },
       { titulo: 'Detalle documentos', valor: (g) => csvLineas(lineasDeGuia(g.documentos_detalle, g.documentos_cantidad, g.documentos_precio)) },
       { titulo: 'Documentos MXN', valor: (g) => num2(montoGuia(g.documentos_monto, g.documentos_detalle, g.documentos_cantidad, g.documentos_precio)) },
@@ -533,11 +570,12 @@ export function GuiaDetalle() {
     if (p === null || p <= 0) { setErrorPeso('Escribe el peso en kilogramos (mayor a 0).'); return; }
     setOcupado(true);
     // La base recalcula flete y total al guardar el peso; la RLS decide quién puede.
+    const ajustado = g.data?.flete_ajustado === true;
     const r = await q<{ id: string; pago: number | null }[]>(supabase.from('guias').update({ peso_kg: p }).eq('id', id!).select('id,pago,peso_kg,flete'));
     setOcupado(false);
     if (r.error) { setErrorPeso(r.error); return; }
     if (!r.data?.length) { setErrorPeso('No se guardó el peso: no tienes permiso o la guía ya no existe.'); return; }
-    setCapturando(false); setPesoTxt(''); setAviso(`Peso guardado (${fmtNum3(p)} kg). Nuevo total de la guía: ${fmtMXN(r.data[0].pago)}. Reimprime la guía para que lleve el peso y el total correctos.`);
+    setCapturando(false); setPesoTxt(''); setAviso(`Peso guardado (${fmtNum3(p)} kg). ${ajustado && admin ? `El flete ajustado se mantiene; total de la guía: ${fmtMXN(r.data[0].pago)}.` : `${ajustado ? 'Total' : 'Nuevo total'} de la guía: ${fmtMXN(r.data[0].pago)}.`} Reimprime la guía para que lleve el peso y el total correctos.`);
     g.recargar();
   }
 
@@ -570,6 +608,7 @@ export function GuiaDetalle() {
       <div className="tarjeta">
         <h2>Cobro</h2>
         {fila('Flete', x.flete === null ? 'Pendiente: falta pesar' : x.flete !== undefined ? fmtMXN(x.flete) : '')}
+        {admin && x.flete_ajustado && <div className="peq muted" data-testid="flete-ajustado" style={{ padding: '4px 0' }}>Flete: {fmtMXN(x.flete)} (ajustado por {x.flete_ajustado_por}; el sistema calculaba {x.flete_calculado != null ? fmtMXN(x.flete_calculado) : 'pendiente de peso'})</div>}
         {fila('Documentos', textoLineas(lineasDeGuia(x.documentos_detalle, x.documentos_cantidad, x.documentos_precio)))}
         {fila('Medicinas', textoLineas(lineasDeGuia(x.medicinas_detalle, x.medicinas_cantidad, x.medicinas_precio)))}
         {fila('Total', fmtMXN(x.pago))}{fila('Tarifa por kg', x.tarifa_por_kg != null ? fmtMXN(x.tarifa_por_kg) : '')}

@@ -49,6 +49,9 @@ const CAMPOS: Record<string, string> = {
   fecha_recepcion: 'Fecha de recepción',
   fecha_envio: 'Fecha de envío',
   flete: 'Flete',
+  flete_calculado: 'Flete calculado por el sistema',
+  flete_ajustado: 'Flete ajustado',
+  flete_ajustado_por: 'Flete ajustado por',
   documentos_cantidad: 'Documentos (cantidad)',
   documentos_precio: 'Documentos (precio por pieza)',
   medicinas_cantidad: 'Medicinas (cantidad)',
@@ -75,7 +78,7 @@ function valorLegible(campo: string, v: unknown): string {
   if (typeof v === 'boolean') return v ? 'Sí' : 'No';
   if (typeof v === 'string' && campo.endsWith('_detalle') && /^\s*[\[{]/.test(v)) { try { return textoObjeto(JSON.parse(v)); } catch { /* texto normal */ } }
   if (typeof v === 'object') return textoObjeto(v);
-  if (campo === 'pago' || campo === 'valor_declarado_mxn' || campo === 'flete' || campo === 'documentos_precio' || campo === 'medicinas_precio' || campo === 'documentos_monto' || campo === 'medicinas_monto') return fmtMXN(Number(v));
+  if (campo === 'pago' || campo === 'valor_declarado_mxn' || campo === 'flete' || campo === 'flete_calculado' || campo === 'documentos_precio' || campo === 'medicinas_precio' || campo === 'documentos_monto' || campo === 'medicinas_monto') return fmtMXN(Number(v));
   return String(v);
 }
 

@@ -98,6 +98,11 @@ export interface Guia {
   tarifa_por_kg?: number | null;
   /** Cobro por envío (peso × tarifa o monto manual). null = pendiente (falta pesar). `pago` es el total. */
   flete?: number | null;
+  /** Peso × tarifa que calculó el sistema. null si no hay tarifa con precio o aún no hay peso. */
+  flete_calculado?: number | null;
+  /** El flete se fijó a mano sobre una tarifa con precio (la base exige el nombre de quien lo modificó). */
+  flete_ajustado?: boolean | null;
+  flete_ajustado_por?: string | null;
   documentos_cantidad?: number | null;
   /** Precio POR PIEZA (solo si todos los renglones cuestan lo mismo). */
   documentos_precio?: number | null;
